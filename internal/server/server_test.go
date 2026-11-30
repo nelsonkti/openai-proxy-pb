@@ -474,3 +474,44 @@ func TestServeHTTPTracksStreamingUsage(t *testing.T) {
 		t.Fatalf("stream usage = %+v", usage.Total)
 	}
 }
+
+func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
+	service := newTestServerWithConfig(t, nil, config.Config{
+		Admin: config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Keys: []config.KeyConfig{
+			{ID: 1, Key: "client", UpstreamKey: "upstream-one", UsageResetDay: 5},
+			{ID: 2, Key: "client", UpstreamKey: "upstream-two", UsageResetDay: 20},
+		},
+	})
+	page := httptest.NewRecorder()
+	service.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/admin/usage", nil))
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "每月第几日") || !strings.Contains(page.Body.String(), "清零选中") {
+		t.Fatalf("usage page status/body = %d/%s", page.Code, page.Body.String())
+	}
+	login := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	service.ServeHTTP(login, loginRequest)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d", login.Code)
+	}
+	cookie := login.Result().Cookies()[0]
+	usage := httptest.NewRecorder()
+	usageRequest := httptest.NewRequest(http.MethodGet, "/admin/api/usage", nil)
+	usageRequest.AddCookie(cookie)
+	service.ServeHTTP(usage, usageRequest)
+	if usage.Code != http.StatusOK || !strings.Contains(usage.Body.String(), `"reset_day":5`) || !strings.Contains(usage.Body.String(), `"reset_day":20`) {
+		t.Fatalf("usage status/body = %d/%s", usage.Code, usage.Body.String())
+	}
+	service.usage.recordRequest(1)
+	service.usage.recordTokens(1, 3, 2, 5)
+	reset := httptest.NewRecorder()
+	resetRequest := httptest.NewRequest(http.MethodPost, "/admin/api/usage/reset", strings.NewReader(`{"key_ids":[1,999]}`))
+	resetRequest.AddCookie(cookie)
+	service.ServeHTTP(reset, resetRequest)
+	if reset.Code != http.StatusOK || !strings.Contains(reset.Body.String(), `"reset_ids":[1]`) || !strings.Contains(reset.Body.String(), `"missing_ids":[999]`) {
+		t.Fatalf("reset status/body = %d/%s", reset.Code, reset.Body.String())
+	}
+	if service.usage.snapshot().Keys["1"] != (usageTotals{}) {
+		t.Fatalf("key 1 was not reset: %#v", service.usage.snapshot())
+	}
+}

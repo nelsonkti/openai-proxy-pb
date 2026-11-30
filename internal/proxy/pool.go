@@ -51,6 +51,7 @@ type KeyStatus struct {
 	ID              int       `json:"id"`
 	Name            string    `json:"name,omitempty"`
 	OpenAIKeyID     string    `json:"openai_key_id,omitempty"`
+	UsageResetDay   int       `json:"usage_reset_day"`
 	UpstreamKey     string    `json:"upstream_key"`
 	ProxyConfigured bool      `json:"proxy_configured"`
 	ProxyCount      int       `json:"proxy_count,omitempty"`
@@ -252,6 +253,7 @@ func (p *Pool) Statuses() []KeyStatus {
 			ID:              entry.id,
 			Name:            entry.key.Name,
 			OpenAIKeyID:     entry.key.OpenAIKeyID,
+			UsageResetDay:   entry.key.UsageResetDay,
 			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
 			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
 			ProxyCount:      len(entry.key.Proxies),

@@ -132,3 +132,17 @@ func TestSetDefaultsAndValidateRejectsMultipleClientKeys(t *testing.T) {
 		t.Fatal("expected mismatched client key validation error")
 	}
 }
+
+func TestUsageResetDayDefaultsAndValidation(t *testing.T) {
+	cfg := Config{ProjectKey: "client", Keys: []KeyConfig{{UpstreamKey: "upstream"}}}
+	if err := cfg.SetDefaultsAndValidate(); err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	if cfg.Keys[0].UsageResetDay != 1 {
+		t.Fatalf("default reset day = %d", cfg.Keys[0].UsageResetDay)
+	}
+	cfg.Keys[0].UsageResetDay = 29
+	if err := cfg.SetDefaultsAndValidate(); err == nil {
+		t.Fatal("expected reset day validation error")
+	}
+}

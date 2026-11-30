@@ -143,6 +143,10 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminLogsPage(writer)
 		return
 	}
+	if relative == "/usage" && request.Method == http.MethodGet {
+		s.writeAdminUsagePage(writer)
+		return
+	}
 	if relative == "/api/login" && request.Method == http.MethodPost {
 		s.handleAdminLogin(writer, request)
 		return
@@ -158,11 +162,42 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 	switch {
 	case relative == "/api/status" && request.Method == http.MethodGet:
 		s.writeAdminStatus(writer)
+	case relative == "/api/usage" && request.Method == http.MethodGet:
+		s.writeAdminUsage(writer)
 	case relative == "/api/logs" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, s.errors.list())
 	case relative == "/api/usage/reset" && request.Method == http.MethodPost:
-		s.usage.reset()
-		writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+		var payload struct {
+			KeyIDs []int `json:"key_ids"`
+		}
+		if request.Body != nil {
+			if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil && err != io.EOF {
+				writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid usage reset request", nil)
+				return
+			}
+		}
+		ids := uniqueKeyIDs(payload.KeyIDs)
+		if len(ids) == 0 {
+			s.usage.resetKeys(nil)
+			writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "reset_ids": []int{}, "missing_ids": []int{}, "usage": s.usage.snapshot()})
+			break
+		}
+		cfg := s.configSnapshot()
+		known := make(map[int]struct{}, len(cfg.Keys))
+		for _, key := range cfg.Keys {
+			known[key.ID] = struct{}{}
+		}
+		resetIDs := make([]int, 0, len(ids))
+		missingIDs := make([]int, 0)
+		for _, id := range ids {
+			if _, ok := known[id]; ok {
+				resetIDs = append(resetIDs, id)
+			} else {
+				missingIDs = append(missingIDs, id)
+			}
+		}
+		s.usage.resetKeys(resetIDs)
+		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "reset_ids": resetIDs, "missing_ids": missingIDs, "usage": s.usage.snapshot()})
 	case relative == "/api/usage/sync" && request.Method == http.MethodPost:
 		if err := s.syncOfficialCosts(request.Context()); err != nil {
 			writeAPIError(writer, http.StatusBadGateway, "upstream_error", err.Error(), nil)
@@ -262,16 +297,35 @@ func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
 	})
 }
 
+func (s *Server) writeAdminUsage(writer http.ResponseWriter) {
+	cfg := s.configSnapshot()
+	s.configMu.RLock()
+	pools := append([]*proxy.Pool(nil), s.pools...)
+	s.configMu.RUnlock()
+	statuses := make([]proxy.KeyStatus, 0)
+	for _, pool := range pools {
+		statuses = append(statuses, pool.Statuses()...)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{
+		"timezone": "Asia/Shanghai",
+		"keys":     statuses,
+		"usage":    s.usage.snapshot(),
+		"currency": "USD",
+		"config":   len(cfg.Keys),
+	})
+}
+
 type adminKeyPayload struct {
-	Name         string   `json:"name"`
-	OpenAIKeyID  string   `json:"openai_key_id"`
-	UpstreamKey  string   `json:"upstream_key"`
-	Proxy        string   `json:"proxy"`
-	Proxies      []string `json:"proxies"`
-	Strategy     string   `json:"strategy"`
-	Weight       int      `json:"weight"`
-	ProxyChanged bool     `json:"proxy_changed"`
-	Enabled      *bool    `json:"enabled"`
+	Name          string   `json:"name"`
+	OpenAIKeyID   string   `json:"openai_key_id"`
+	UsageResetDay int      `json:"usage_reset_day"`
+	UpstreamKey   string   `json:"upstream_key"`
+	Proxy         string   `json:"proxy"`
+	Proxies       []string `json:"proxies"`
+	Strategy      string   `json:"strategy"`
+	Weight        int      `json:"weight"`
+	ProxyChanged  bool     `json:"proxy_changed"`
+	Enabled       *bool    `json:"enabled"`
 }
 
 func (s *Server) handleAdminSettingsUpdate(writer http.ResponseWriter, request *http.Request) {
@@ -406,14 +460,15 @@ func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.
 	}
 	err := s.updateConfig(func(cfg *config.Config) error {
 		cfg.Keys = append(cfg.Keys, config.KeyConfig{
-			Name:        strings.TrimSpace(payload.Name),
-			OpenAIKeyID: strings.TrimSpace(payload.OpenAIKeyID),
-			UpstreamKey: strings.TrimSpace(payload.UpstreamKey),
-			Proxy:       strings.TrimSpace(payload.Proxy),
-			Proxies:     append([]string(nil), payload.Proxies...),
-			Strategy:    strings.TrimSpace(payload.Strategy),
-			Weight:      payload.Weight,
-			Disabled:    payload.Enabled != nil && !*payload.Enabled,
+			Name:          strings.TrimSpace(payload.Name),
+			OpenAIKeyID:   strings.TrimSpace(payload.OpenAIKeyID),
+			UsageResetDay: payload.UsageResetDay,
+			UpstreamKey:   strings.TrimSpace(payload.UpstreamKey),
+			Proxy:         strings.TrimSpace(payload.Proxy),
+			Proxies:       append([]string(nil), payload.Proxies...),
+			Strategy:      strings.TrimSpace(payload.Strategy),
+			Weight:        payload.Weight,
+			Disabled:      payload.Enabled != nil && !*payload.Enabled,
 		})
 		return nil
 	})
@@ -443,6 +498,9 @@ func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, 
 			}
 			cfg.Keys[index].Name = strings.TrimSpace(payload.Name)
 			cfg.Keys[index].OpenAIKeyID = strings.TrimSpace(payload.OpenAIKeyID)
+			if payload.UsageResetDay > 0 {
+				cfg.Keys[index].UsageResetDay = payload.UsageResetDay
+			}
 			if strings.TrimSpace(payload.UpstreamKey) != "" {
 				cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
 			}
@@ -606,6 +664,12 @@ func (s *Server) writeAdminLogsPage(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(writer, adminLogsPage)
+}
+
+func (s *Server) writeAdminUsagePage(writer http.ResponseWriter) {
+	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(writer, adminUsagePage)
 }
 
 func responseErrorDetails(response *http.Response) string {

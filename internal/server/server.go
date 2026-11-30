@@ -47,7 +47,9 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore(), usage: newUsageTracker(cfg.SourcePath)}, nil
+	usage := newUsageTracker(cfg.SourcePath)
+	usage.setResetDays(cfg.Keys)
+	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore(), usage: usage}, nil
 }
 
 func ensureKeyIDs(cfg *config.Config) error {
@@ -125,6 +127,7 @@ func (s *Server) commitConfigLocked(cfg config.Config) error {
 	s.routes = routes
 	s.pools = pools
 	s.configMu.Unlock()
+	s.usage.setResetDays(cfg.Keys)
 	return nil
 }
 

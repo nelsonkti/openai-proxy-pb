@@ -137,16 +137,17 @@ type UpstreamConfig struct {
 }
 
 type KeyConfig struct {
-	ID          int      `yaml:"id,omitempty"`
-	Name        string   `yaml:"name,omitempty"`
-	OpenAIKeyID string   `yaml:"openai_key_id,omitempty"`
-	Key         string   `yaml:"key"`
-	UpstreamKey string   `yaml:"upstream_key"`
-	Proxy       string   `yaml:"proxy"`
-	Proxies     []string `yaml:"proxies"`
-	Strategy    string   `yaml:"strategy"`
-	Weight      int      `yaml:"weight,omitempty"`
-	Disabled    bool     `yaml:"disabled,omitempty"`
+	ID            int      `yaml:"id,omitempty"`
+	Name          string   `yaml:"name,omitempty"`
+	OpenAIKeyID   string   `yaml:"openai_key_id,omitempty"`
+	UsageResetDay int      `yaml:"usage_reset_day,omitempty"`
+	Key           string   `yaml:"key"`
+	UpstreamKey   string   `yaml:"upstream_key"`
+	Proxy         string   `yaml:"proxy"`
+	Proxies       []string `yaml:"proxies"`
+	Strategy      string   `yaml:"strategy"`
+	Weight        int      `yaml:"weight,omitempty"`
+	Disabled      bool     `yaml:"disabled,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -342,6 +343,12 @@ func (c *Config) SetDefaultsAndValidate() error {
 		configuredClientKey := strings.TrimSpace(key.Key)
 		key.Key = configuredClientKey
 		key.UpstreamKey = strings.TrimSpace(key.UpstreamKey)
+		if key.UsageResetDay == 0 {
+			key.UsageResetDay = 1
+		}
+		if key.UsageResetDay < 1 || key.UsageResetDay > 28 {
+			return fmt.Errorf("keys[%d].usage_reset_day must be between 1 and 28", index)
+		}
 		key.Proxy = strings.TrimSpace(key.Proxy)
 		key.Strategy = strings.ToLower(strings.TrimSpace(key.Strategy))
 		if configuredClientKey != "" && configuredClientKey != c.ProjectKey {

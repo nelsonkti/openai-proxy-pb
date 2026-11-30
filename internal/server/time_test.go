@@ -29,3 +29,14 @@ func TestErrorLogUsesBeijingTime(t *testing.T) {
 		t.Fatalf("offset = %d, want +08:00", offset)
 	}
 }
+
+func TestUsagePeriodStartByResetDay(t *testing.T) {
+	beforeReset := time.Date(2026, 11, 10, 16, 0, 0, 0, time.UTC) // 2026-11-11 00:00 Beijing
+	if got := usagePeriodStart(beforeReset, 15); !got.Equal(time.Date(2026, 10, 15, 0, 0, 0, 0, beijingLocation)) {
+		t.Fatalf("period start before reset = %v", got)
+	}
+	afterReset := time.Date(2026, 11, 15, 16, 0, 0, 0, time.UTC) // 2026-11-16 00:00 Beijing
+	if got := usagePeriodStart(afterReset, 15); !got.Equal(time.Date(2026, 11, 15, 0, 0, 0, 0, beijingLocation)) {
+		t.Fatalf("period start after reset = %v", got)
+	}
+}
