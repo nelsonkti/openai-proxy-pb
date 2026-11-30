@@ -242,3 +242,63 @@ func TestAdminKeyCRUD(t *testing.T) {
 		t.Fatalf("delete status = %d, body = %s", deleteRecorder.Code, deleteRecorder.Body.String())
 	}
 }
+
+func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"id":"gpt-4o-mini"}`))
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys:     []config.KeyConfig{{Key: "client", UpstreamKey: "upstream"}},
+	})
+
+	keyPage := httptest.NewRecorder()
+	service.ServeHTTP(keyPage, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if keyPage.Code != http.StatusOK {
+		t.Fatalf("key page status = %d", keyPage.Code)
+	}
+	keyBody := keyPage.Body.String()
+	if !strings.Contains(keyBody, "秘钥管理") || !strings.Contains(keyBody, "错误日志") {
+		t.Fatalf("key page missing navigation: %s", keyBody)
+	}
+	if strings.Contains(keyBody, "<h2>最近错误</h2>") || strings.Contains(keyBody, "/api/logs") {
+		t.Fatalf("key page still contains logs section or loading: %s", keyBody)
+	}
+	if !strings.Contains(keyBody, "scrollIntoView") || !strings.Contains(keyBody, "keyFormCard") {
+		t.Fatalf("key page missing edit feedback: %s", keyBody)
+	}
+
+	logsPage := httptest.NewRecorder()
+	service.ServeHTTP(logsPage, httptest.NewRequest(http.MethodGet, "/admin/logs", nil))
+	if logsPage.Code != http.StatusOK {
+		t.Fatalf("logs page status = %d", logsPage.Code)
+	}
+	logsBody := logsPage.Body.String()
+	if !strings.Contains(logsBody, "错误日志") || !strings.Contains(logsBody, "loadLogs") {
+		t.Fatalf("logs page missing log content: %s", logsBody)
+	}
+
+	unauthorizedLogs := httptest.NewRecorder()
+	service.ServeHTTP(unauthorizedLogs, httptest.NewRequest(http.MethodGet, "/admin/api/logs", nil))
+	if unauthorizedLogs.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized logs status = %d, body = %s", unauthorizedLogs.Code, unauthorizedLogs.Body.String())
+	}
+
+	login := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	loginRequest.Header.Set("Content-Type", "application/json")
+	service.ServeHTTP(login, loginRequest)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d, body = %s", login.Code, login.Body.String())
+	}
+	authorizedLogs := httptest.NewRecorder()
+	authorizedLogsRequest := httptest.NewRequest(http.MethodGet, "/admin/api/logs", nil)
+	authorizedLogsRequest.AddCookie(login.Result().Cookies()[0])
+	service.ServeHTTP(authorizedLogs, authorizedLogsRequest)
+	if authorizedLogs.Code != http.StatusOK {
+		t.Fatalf("authorized logs status = %d, body = %s", authorizedLogs.Code, authorizedLogs.Body.String())
+	}
+}

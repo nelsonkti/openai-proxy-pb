@@ -138,6 +138,10 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminPage(writer)
 		return
 	}
+	if relative == "/logs" && request.Method == http.MethodGet {
+		s.writeAdminLogsPage(writer)
+		return
+	}
 	if relative == "/api/login" && request.Method == http.MethodPost {
 		s.handleAdminLogin(writer, request)
 		return
@@ -447,6 +451,12 @@ func (s *Server) writeAdminPage(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(writer, adminPageNew)
+}
+
+func (s *Server) writeAdminLogsPage(writer http.ResponseWriter) {
+	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(writer, adminLogsPage)
 }
 
 func responseErrorDetails(response *http.Response) string {
