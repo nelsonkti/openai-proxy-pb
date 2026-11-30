@@ -246,11 +246,14 @@ func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
 }
 
 type adminKeyPayload struct {
-	UpstreamKey string   `json:"upstream_key"`
-	Proxy       string   `json:"proxy"`
-	Proxies     []string `json:"proxies"`
-	Strategy    string   `json:"strategy"`
-	Weight      int      `json:"weight"`
+	Name         string   `json:"name"`
+	UpstreamKey  string   `json:"upstream_key"`
+	Proxy        string   `json:"proxy"`
+	Proxies      []string `json:"proxies"`
+	Strategy     string   `json:"strategy"`
+	Weight       int      `json:"weight"`
+	ProxyChanged bool     `json:"proxy_changed"`
+	Enabled      *bool    `json:"enabled"`
 }
 
 func (s *Server) handleAdminSettingsUpdate(writer http.ResponseWriter, request *http.Request) {
@@ -283,11 +286,13 @@ func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.
 	}
 	err := s.updateConfig(func(cfg *config.Config) error {
 		cfg.Keys = append(cfg.Keys, config.KeyConfig{
+			Name:        strings.TrimSpace(payload.Name),
 			UpstreamKey: strings.TrimSpace(payload.UpstreamKey),
 			Proxy:       strings.TrimSpace(payload.Proxy),
 			Proxies:     append([]string(nil), payload.Proxies...),
 			Strategy:    strings.TrimSpace(payload.Strategy),
 			Weight:      payload.Weight,
+			Disabled:    payload.Enabled != nil && !*payload.Enabled,
 		})
 		return nil
 	})
@@ -315,14 +320,21 @@ func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, 
 			if cfg.Keys[index].ID != id {
 				continue
 			}
-			if strings.TrimSpace(payload.UpstreamKey) == "" {
-				return fmt.Errorf("upstream_key is required")
+			cfg.Keys[index].Name = strings.TrimSpace(payload.Name)
+			if strings.TrimSpace(payload.UpstreamKey) != "" {
+				cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
 			}
-			cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
-			cfg.Keys[index].Proxy = strings.TrimSpace(payload.Proxy)
-			cfg.Keys[index].Proxies = append([]string(nil), payload.Proxies...)
-			cfg.Keys[index].Strategy = strings.TrimSpace(payload.Strategy)
-			cfg.Keys[index].Weight = payload.Weight
+			if payload.ProxyChanged {
+				cfg.Keys[index].Proxy = strings.TrimSpace(payload.Proxy)
+				cfg.Keys[index].Proxies = append([]string(nil), payload.Proxies...)
+				cfg.Keys[index].Strategy = strings.TrimSpace(payload.Strategy)
+			}
+			if payload.Weight > 0 {
+				cfg.Keys[index].Weight = payload.Weight
+			}
+			if payload.Enabled != nil {
+				cfg.Keys[index].Disabled = !*payload.Enabled
+			}
 			found = true
 			return nil
 		}

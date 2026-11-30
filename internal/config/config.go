@@ -137,6 +137,7 @@ type UpstreamConfig struct {
 
 type KeyConfig struct {
 	ID          int      `yaml:"id,omitempty"`
+	Name        string   `yaml:"name,omitempty"`
 	Key         string   `yaml:"key"`
 	UpstreamKey string   `yaml:"upstream_key"`
 	Proxy       string   `yaml:"proxy"`

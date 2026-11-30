@@ -208,7 +208,7 @@ func TestAdminKeyCRUD(t *testing.T) {
 	}
 	cookie := loginRecorder.Result().Cookies()[0]
 
-	create := httptest.NewRequest(http.MethodPost, "/admin/api/keys", strings.NewReader(`{"upstream_key":"upstream-two","strategy":"round_robin","proxies":["http://127.0.0.1:7890"],"weight":3}`))
+	create := httptest.NewRequest(http.MethodPost, "/admin/api/keys", strings.NewReader(`{"name":"备用账号","upstream_key":"upstream-two","strategy":"round_robin","proxies":["http://127.0.0.1:7890"],"weight":3,"enabled":true}`))
 	create.Header.Set("Content-Type", "application/json")
 	create.AddCookie(cookie)
 	createRecorder := httptest.NewRecorder()
@@ -225,13 +225,16 @@ func TestAdminKeyCRUD(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", statusRecorder.Code, statusRecorder.Body.String())
 	}
 
-	update := httptest.NewRequest(http.MethodPut, "/admin/api/keys/2", strings.NewReader(`{"upstream_key":"upstream-three","strategy":"fixed","weight":2}`))
+	update := httptest.NewRequest(http.MethodPut, "/admin/api/keys/2", strings.NewReader(`{"name":"备用账号-更新","weight":2,"enabled":true}`))
 	update.Header.Set("Content-Type", "application/json")
 	update.AddCookie(cookie)
 	updateRecorder := httptest.NewRecorder()
 	service.ServeHTTP(updateRecorder, update)
 	if updateRecorder.Code != http.StatusOK {
 		t.Fatalf("update status = %d, body = %s", updateRecorder.Code, updateRecorder.Body.String())
+	}
+	if got := service.configSnapshot().Keys[1]; got.Name != "备用账号-更新" || got.UpstreamKey != "upstream-two" || len(got.Proxies) != 1 {
+		t.Fatalf("partial update changed preserved fields: %+v", got)
 	}
 
 	delete := httptest.NewRequest(http.MethodDelete, "/admin/api/keys/2", nil)
@@ -261,14 +264,14 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 		t.Fatalf("key page status = %d", keyPage.Code)
 	}
 	keyBody := keyPage.Body.String()
-	if !strings.Contains(keyBody, "秘钥管理") || !strings.Contains(keyBody, "错误日志") {
+	if !strings.Contains(keyBody, "秘钥池管理") || !strings.Contains(keyBody, "运行日志") {
 		t.Fatalf("key page missing navigation: %s", keyBody)
 	}
 	if strings.Contains(keyBody, "<h2>最近错误</h2>") || strings.Contains(keyBody, "/api/logs") {
 		t.Fatalf("key page still contains logs section or loading: %s", keyBody)
 	}
-	if !strings.Contains(keyBody, "scrollIntoView") || !strings.Contains(keyBody, "keyFormCard") {
-		t.Fatalf("key page missing edit feedback: %s", keyBody)
+	if !strings.Contains(keyBody, "drawerShade") || !strings.Contains(keyBody, "openKeyDrawer") {
+		t.Fatalf("key page missing drawer editing: %s", keyBody)
 	}
 
 	logsPage := httptest.NewRecorder()
@@ -277,7 +280,7 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 		t.Fatalf("logs page status = %d", logsPage.Code)
 	}
 	logsBody := logsPage.Body.String()
-	if !strings.Contains(logsBody, "错误日志") || !strings.Contains(logsBody, "loadLogs") {
+	if !strings.Contains(logsBody, "运行日志") || !strings.Contains(logsBody, "loadLogs") {
 		t.Fatalf("logs page missing log content: %s", logsBody)
 	}
 

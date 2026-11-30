@@ -39,6 +39,7 @@ type poolEntry struct {
 
 type KeyStatus struct {
 	ID              int       `json:"id"`
+	Name            string    `json:"name,omitempty"`
 	UpstreamKey     string    `json:"upstream_key"`
 	ProxyConfigured bool      `json:"proxy_configured"`
 	ProxyCount      int       `json:"proxy_count,omitempty"`
@@ -228,6 +229,7 @@ func (p *Pool) Statuses() []KeyStatus {
 		entry.mu.RLock()
 		status := KeyStatus{
 			ID:              entry.id,
+			Name:            entry.key.Name,
 			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
 			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
 			ProxyCount:      len(entry.key.Proxies),
