@@ -146,3 +146,17 @@ func TestUsageResetDayDefaultsAndValidation(t *testing.T) {
 		t.Fatal("expected reset day validation error")
 	}
 }
+
+func TestModelsNormalizeAndValidate(t *testing.T) {
+	cfg := Config{ProjectKey: "client", Keys: []KeyConfig{{UpstreamKey: "upstream", Models: []string{" GPT-4O ", "", "gpt-4o-*"}}}}
+	if err := cfg.SetDefaultsAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.Keys[0].Models, ","); got != "gpt-4o,gpt-4o-*" {
+		t.Fatalf("normalized models = %q", got)
+	}
+	cfg.Keys[0].Models = []string{"gpt/4o"}
+	if err := cfg.SetDefaultsAndValidate(); err == nil {
+		t.Fatal("expected invalid model pattern error")
+	}
+}

@@ -319,6 +319,7 @@ type adminKeyPayload struct {
 	Name          string   `json:"name"`
 	OpenAIKeyID   string   `json:"openai_key_id"`
 	UsageResetDay int      `json:"usage_reset_day"`
+	Models        []string `json:"models"`
 	UpstreamKey   string   `json:"upstream_key"`
 	Proxy         string   `json:"proxy"`
 	Proxies       []string `json:"proxies"`
@@ -463,6 +464,7 @@ func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.
 			Name:          strings.TrimSpace(payload.Name),
 			OpenAIKeyID:   strings.TrimSpace(payload.OpenAIKeyID),
 			UsageResetDay: payload.UsageResetDay,
+			Models:        append([]string(nil), payload.Models...),
 			UpstreamKey:   strings.TrimSpace(payload.UpstreamKey),
 			Proxy:         strings.TrimSpace(payload.Proxy),
 			Proxies:       append([]string(nil), payload.Proxies...),
@@ -500,6 +502,9 @@ func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, 
 			cfg.Keys[index].OpenAIKeyID = strings.TrimSpace(payload.OpenAIKeyID)
 			if payload.UsageResetDay > 0 {
 				cfg.Keys[index].UsageResetDay = payload.UsageResetDay
+			}
+			if payload.Models != nil {
+				cfg.Keys[index].Models = append([]string(nil), payload.Models...)
 			}
 			if strings.TrimSpace(payload.UpstreamKey) != "" {
 				cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)

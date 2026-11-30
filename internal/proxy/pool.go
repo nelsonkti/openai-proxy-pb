@@ -18,12 +18,14 @@ import (
 )
 
 var ErrNoActiveKeys = errors.New("no active upstream keys")
+var ErrNoCompatibleKeys = errors.New("no upstream keys support the requested model")
 
 type Pool struct {
-	entries     []*poolEntry
-	selection   string
-	next        atomic.Uint64
-	selectionMu sync.Mutex
+	entries         []*poolEntry
+	selection       string
+	next            atomic.Uint64
+	selectionMu     sync.Mutex
+	weightedCurrent map[string]map[*poolEntry]int
 }
 
 var beijingLocation = loadBeijingLocation()
@@ -52,6 +54,7 @@ type KeyStatus struct {
 	Name            string    `json:"name,omitempty"`
 	OpenAIKeyID     string    `json:"openai_key_id,omitempty"`
 	UsageResetDay   int       `json:"usage_reset_day"`
+	Models          []string  `json:"models,omitempty"`
 	UpstreamKey     string    `json:"upstream_key"`
 	ProxyConfigured bool      `json:"proxy_configured"`
 	ProxyCount      int       `json:"proxy_count,omitempty"`
@@ -88,25 +91,33 @@ func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset i
 		}
 		entries = append(entries, entry)
 	}
-	return &Pool{entries: entries, selection: selection}, nil
+	return &Pool{entries: entries, selection: selection, weightedCurrent: make(map[string]map[*poolEntry]int)}, nil
 }
 
 func (p *Pool) Forward(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, error) {
-	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, true)
+	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, "", true)
 	return response, err
 }
 
 func (p *Pool) ForwardWithoutRetry(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, error) {
-	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, false)
+	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, "", false)
 	return response, err
 }
 
 func (p *Pool) ForwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, int, error) {
-	return p.forwardWithKey(ctx, method, requestPath, headers, body, true)
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, "", true)
+}
+
+func (p *Pool) ForwardWithKeyForModel(ctx context.Context, method, requestPath string, headers http.Header, body []byte, model string) (*http.Response, int, error) {
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, model, true)
 }
 
 func (p *Pool) ForwardWithoutRetryWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, int, error) {
-	return p.forwardWithKey(ctx, method, requestPath, headers, body, false)
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, "", false)
+}
+
+func (p *Pool) ForwardWithoutRetryWithKeyForModel(ctx context.Context, method, requestPath string, headers http.Header, body []byte, model string) (*http.Response, int, error) {
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, model, false)
 }
 
 func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, bool, error) {
@@ -128,21 +139,24 @@ func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, 
 	return nil, false, nil
 }
 
-func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte, allowRetry bool) (*http.Response, int, error) {
-	entries := p.orderedActiveEntries()
+func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte, model string, allowRetry bool) (*http.Response, int, error) {
+	entries, err := p.orderedActiveEntriesForModel(model)
+	if err != nil {
+		return nil, 0, err
+	}
 	if len(entries) == 0 {
 		return nil, 0, ErrNoActiveKeys
 	}
 	for offset, entry := range entries {
 		var response *http.Response
-		var err error
+		var requestErr error
 		if allowRetry {
-			response, err = entry.client.Forward(ctx, method, requestPath, headers, body)
+			response, requestErr = entry.client.Forward(ctx, method, requestPath, headers, body)
 		} else {
-			response, err = entry.client.ForwardWithoutRetry(ctx, method, requestPath, headers, body)
+			response, requestErr = entry.client.ForwardWithoutRetry(ctx, method, requestPath, headers, body)
 		}
-		if err != nil {
-			return nil, entry.id, err
+		if requestErr != nil {
+			return nil, entry.id, requestErr
 		}
 		if !IsQuotaExhausted(response) {
 			return response, entry.id, nil
@@ -159,18 +173,35 @@ func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, h
 }
 
 func (p *Pool) orderedActiveEntries() []*poolEntry {
-	active := p.activeEntries()
+	active, _ := p.orderedActiveEntriesForModel("")
+	return active
+}
+
+func (p *Pool) orderedActiveEntriesForModel(model string) ([]*poolEntry, error) {
+	active := p.activeEntriesForModel(model)
+	if strings.TrimSpace(model) != "" && len(active) == 0 {
+		return nil, ErrNoCompatibleKeys
+	}
 	if len(active) < 2 {
-		return active
+		return active, nil
 	}
 	if p.selection != "weighted" {
 		start := int(p.next.Add(1)-1) % len(active)
 		ordered := make([]*poolEntry, 0, len(active))
 		ordered = append(ordered, active[start:]...)
 		ordered = append(ordered, active[:start]...)
-		return ordered
+		return ordered, nil
 	}
 	p.selectionMu.Lock()
+	group := strings.ToLower(strings.TrimSpace(model))
+	if p.weightedCurrent == nil {
+		p.weightedCurrent = make(map[string]map[*poolEntry]int)
+	}
+	current := p.weightedCurrent[group]
+	if current == nil {
+		current = make(map[*poolEntry]int)
+		p.weightedCurrent[group] = current
+	}
 	totalWeight := 0
 	selected := active[0]
 	for _, entry := range active {
@@ -178,13 +209,13 @@ func (p *Pool) orderedActiveEntries() []*poolEntry {
 		if weight < 1 {
 			weight = 1
 		}
-		entry.currentWeight += weight
+		current[entry] += weight
 		totalWeight += weight
-		if entry.currentWeight > selected.currentWeight {
+		if current[entry] > current[selected] {
 			selected = entry
 		}
 	}
-	selected.currentWeight -= totalWeight
+	current[selected] -= totalWeight
 	p.selectionMu.Unlock()
 	ordered := make([]*poolEntry, 0, len(active))
 	ordered = append(ordered, selected)
@@ -193,20 +224,60 @@ func (p *Pool) orderedActiveEntries() []*poolEntry {
 			ordered = append(ordered, entry)
 		}
 	}
-	return ordered
+	return ordered, nil
 }
 
 func (p *Pool) activeEntries() []*poolEntry {
-	active := make([]*poolEntry, 0, len(p.entries))
+	return p.activeEntriesForModel("")
+}
+
+func (p *Pool) activeEntriesForModel(model string) []*poolEntry {
+	matched := make([]*poolEntry, 0, len(p.entries))
+	universal := make([]*poolEntry, 0, len(p.entries))
+	model = strings.ToLower(strings.TrimSpace(model))
 	for _, entry := range p.entries {
 		entry.mu.RLock()
 		disabled := entry.disabled
+		models := append([]string(nil), entry.key.Models...)
 		entry.mu.RUnlock()
-		if !disabled {
-			active = append(active, entry)
+		if disabled {
+			continue
+		}
+		if model == "" {
+			universal = append(universal, entry)
+			matched = append(matched, entry)
+			continue
+		}
+		if len(models) == 0 {
+			universal = append(universal, entry)
+			continue
+		}
+		for _, pattern := range models {
+			if modelMatches(pattern, model) {
+				matched = append(matched, entry)
+				break
+			}
 		}
 	}
-	return active
+	if model == "" {
+		return universal
+	}
+	if len(matched) > 0 {
+		return matched
+	}
+	return universal
+}
+
+func modelMatches(pattern, model string) bool {
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	model = strings.ToLower(strings.TrimSpace(model))
+	if pattern == "*" {
+		return true
+	}
+	if strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(model, strings.TrimSuffix(pattern, "*"))
+	}
+	return pattern == model
 }
 
 func (p *Pool) Disable(id int, reason string) bool {
@@ -254,6 +325,7 @@ func (p *Pool) Statuses() []KeyStatus {
 			Name:            entry.key.Name,
 			OpenAIKeyID:     entry.key.OpenAIKeyID,
 			UsageResetDay:   entry.key.UsageResetDay,
+			Models:          append([]string(nil), entry.key.Models...),
 			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
 			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
 			ProxyCount:      len(entry.key.Proxies),

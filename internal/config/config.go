@@ -141,6 +141,7 @@ type KeyConfig struct {
 	Name          string   `yaml:"name,omitempty"`
 	OpenAIKeyID   string   `yaml:"openai_key_id,omitempty"`
 	UsageResetDay int      `yaml:"usage_reset_day,omitempty"`
+	Models        []string `yaml:"models,omitempty"`
 	Key           string   `yaml:"key"`
 	UpstreamKey   string   `yaml:"upstream_key"`
 	Proxy         string   `yaml:"proxy"`
@@ -343,6 +344,18 @@ func (c *Config) SetDefaultsAndValidate() error {
 		configuredClientKey := strings.TrimSpace(key.Key)
 		key.Key = configuredClientKey
 		key.UpstreamKey = strings.TrimSpace(key.UpstreamKey)
+		models := make([]string, 0, len(key.Models))
+		for modelIndex, model := range key.Models {
+			model = strings.ToLower(strings.TrimSpace(model))
+			if model == "" {
+				continue
+			}
+			if strings.ContainsAny(model, "/?#") {
+				return fmt.Errorf("keys[%d].models[%d] must not contain /, ?, or #", index, modelIndex)
+			}
+			models = append(models, model)
+		}
+		key.Models = models
 		if key.UsageResetDay == 0 {
 			key.UsageResetDay = 1
 		}

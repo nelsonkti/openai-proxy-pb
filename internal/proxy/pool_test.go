@@ -63,3 +63,38 @@ func TestWeightedSelectionHonorsWeights(t *testing.T) {
 		t.Fatalf("weighted counts = %v", counts)
 	}
 }
+
+func TestModelRoutingFiltersBeforeWeightSelection(t *testing.T) {
+	p := &Pool{
+		selection: "weighted",
+		entries: []*poolEntry{
+			{id: 1, key: config.KeyConfig{ID: 1, Models: []string{"gpt-4o-image"}, Weight: 100}},
+			{id: 2, key: config.KeyConfig{ID: 2, Models: []string{"gpt-4o"}, Weight: 1}},
+			{id: 3, key: config.KeyConfig{ID: 3, Weight: 1}},
+		},
+	}
+	for range 20 {
+		entries, err := p.orderedActiveEntriesForModel("gpt-4o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 || entries[0].id != 2 {
+			t.Fatalf("model-specific key was not preferred: %+v", entries)
+		}
+	}
+	if _, err := p.orderedActiveEntriesForModel("gpt-4o-mini"); err != nil {
+		t.Fatalf("universal fallback should be available: %v", err)
+	}
+	p.entries[0].key.Models = []string{"text-*"}
+	p.entries[1].key.Models = []string{"text-*"}
+	p.entries[2].key.Models = []string{"text-*"}
+	if _, err := p.orderedActiveEntriesForModel("gpt-4o-image"); err == nil {
+		t.Fatal("expected no compatible key")
+	}
+}
+
+func TestModelPatternMatchesPrefix(t *testing.T) {
+	if !modelMatches("gpt-4o-*", "gpt-4o-mini") || modelMatches("gpt-4o", "gpt-4o-mini") {
+		t.Fatal("unexpected model pattern matching")
+	}
+}

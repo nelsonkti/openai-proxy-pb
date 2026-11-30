@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,7 @@ func (s *Server) configSnapshot() config.Config {
 	cfg.Keys = append([]config.KeyConfig(nil), s.config.Keys...)
 	for index := range cfg.Keys {
 		cfg.Keys[index].Proxies = append([]string(nil), cfg.Keys[index].Proxies...)
+		cfg.Keys[index].Models = append([]string(nil), cfg.Keys[index].Models...)
 	}
 	cfg.Upstream.RetryStatusCodes = append([]int(nil), s.config.Upstream.RetryStatusCodes...)
 	return cfg
@@ -204,12 +206,13 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	stream := isStreaming(body)
+	model := requestModel(request.URL.Path, body)
 	var response *http.Response
 	var upstreamKeyID int
 	if stream {
-		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKey(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
+		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
 	} else {
-		response, upstreamKeyID, err = route.pool.ForwardWithKey(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
+		response, upstreamKeyID, err = route.pool.ForwardWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
 	}
 	if err != nil {
 		s.logger.Error("upstream request failed", "request_id", requestID, "key", maskKey(key), "error", err)
@@ -217,6 +220,11 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		status := http.StatusBadGateway
 		if errors.Is(err, proxy.ErrNoActiveKeys) {
 			status = http.StatusServiceUnavailable
+		}
+		if errors.Is(err, proxy.ErrNoCompatibleKeys) {
+			status = http.StatusServiceUnavailable
+			writeAPIError(writer, status, "model_not_supported", "No enabled upstream key supports the requested model", nil)
+			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(request.Context().Err(), context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
@@ -246,6 +254,22 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			s.logger.Warn("response copy failed", "request_id", requestID, "error", err)
 		}
 	}
+}
+
+func requestModel(path string, body []byte) string {
+	if strings.HasPrefix(path, "/v1/models/") {
+		model := strings.TrimPrefix(path, "/v1/models/")
+		if decoded, err := url.PathUnescape(model); err == nil {
+			return strings.TrimSpace(decoded)
+		}
+	}
+	var payload struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Model)
 }
 
 func isUnsupportedDashboardPath(path string) bool {

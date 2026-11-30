@@ -515,3 +515,36 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 		t.Fatalf("key 1 was not reset: %#v", service.usage.snapshot())
 	}
 }
+
+func TestServeHTTPRoutesByModelBeforeWeight(t *testing.T) {
+	var selectedAuth string
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		selectedAuth = request.Header.Get("Authorization")
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"ok":true}`)
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		KeyStrategy: "weighted",
+		Upstream:    config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys: []config.KeyConfig{
+			{ID: 1, Key: "client", UpstreamKey: "image-key", Models: []string{"gpt-image-*"}, Weight: 100},
+			{ID: 2, Key: "client", UpstreamKey: "text-key", Models: []string{"gpt-4o*"}, Weight: 1},
+		},
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[]}`))
+	request.Header.Set("Authorization", "Bearer client")
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	service.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || selectedAuth != "Bearer text-key" {
+		t.Fatalf("text model route = status %d, auth %q", recorder.Code, selectedAuth)
+	}
+	unsupported := httptest.NewRecorder()
+	unsupportedRequest := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"text-embedding-3-small"}`))
+	unsupportedRequest.Header.Set("Authorization", "Bearer client")
+	service.ServeHTTP(unsupported, unsupportedRequest)
+	if unsupported.Code != http.StatusServiceUnavailable || !strings.Contains(unsupported.Body.String(), "model_not_supported") {
+		t.Fatalf("unsupported model = status %d, body %s", unsupported.Code, unsupported.Body.String())
+	}
+}

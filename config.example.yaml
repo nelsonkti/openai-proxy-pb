@@ -31,6 +31,8 @@ keys:
   - upstream_key: sk-your-openai-key
     # 每月第几日 00:00（北京时间）开始新的本地用量统计周期，支持 1-28。
     usage_reset_day: 1
+    # 留空表示通用 Key；也可以填写精确模型名或以 * 结尾的模型前缀。
+    # models: [gpt-4o, gpt-4o-mini]
     weight: 1
     strategy: fixed
     proxy: socks5h://user:password@127.0.0.1:1080
