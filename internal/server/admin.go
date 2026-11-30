@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -159,10 +160,23 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminStatus(writer)
 	case relative == "/api/logs" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, s.errors.list())
+	case relative == "/api/usage/reset" && request.Method == http.MethodPost:
+		s.usage.reset()
+		writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+	case relative == "/api/usage/sync" && request.Method == http.MethodPost:
+		if err := s.syncOfficialCosts(request.Context()); err != nil {
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", err.Error(), nil)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "usage": s.usage.snapshot()})
 	case relative == "/api/keys" && request.Method == http.MethodPost:
 		s.handleAdminKeyCreate(writer, request)
 	case relative == "/api/settings" && request.Method == http.MethodPut:
 		s.handleAdminSettingsUpdate(writer, request)
+	case relative == "/api/keys/batch/action" && request.Method == http.MethodPost:
+		s.handleAdminKeyBatchAction(writer, request)
+	case relative == "/api/keys/batch/test" && request.Method == http.MethodPost:
+		s.handleAdminKeyBatchTest(writer, request)
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodPut:
 		s.handleAdminKeyUpdate(writer, strings.TrimPrefix(relative, "/api/keys/"), request)
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodDelete:
@@ -237,16 +251,20 @@ func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
 	for _, pool := range pools {
 		statuses = append(statuses, pool.Statuses()...)
 	}
+	usage := s.usage.snapshot()
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"client_key":   proxy.MaskSecret(cfg.ProjectKey),
 		"key_strategy": cfg.KeyStrategy,
+		"test_model":   cfg.Admin.TestModel,
 		"keys":         statuses,
 		"error_count":  len(s.errors.list()),
+		"usage":        usage,
 	})
 }
 
 type adminKeyPayload struct {
 	Name         string   `json:"name"`
+	OpenAIKeyID  string   `json:"openai_key_id"`
 	UpstreamKey  string   `json:"upstream_key"`
 	Proxy        string   `json:"proxy"`
 	Proxies      []string `json:"proxies"`
@@ -259,6 +277,7 @@ type adminKeyPayload struct {
 func (s *Server) handleAdminSettingsUpdate(writer http.ResponseWriter, request *http.Request) {
 	var payload struct {
 		KeyStrategy string `json:"key_strategy"`
+		TestModel   string `json:"test_model"`
 	}
 	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid settings request", nil)
@@ -266,12 +285,113 @@ func (s *Server) handleAdminSettingsUpdate(writer http.ResponseWriter, request *
 	}
 	if err := s.updateConfig(func(cfg *config.Config) error {
 		cfg.KeyStrategy = strings.TrimSpace(payload.KeyStrategy)
+		if strings.TrimSpace(payload.TestModel) != "" {
+			cfg.Admin.TestModel = strings.TrimSpace(payload.TestModel)
+		}
 		return nil
 	}); err != nil {
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type adminKeyBatchActionPayload struct {
+	IDs    []int  `json:"ids"`
+	Action string `json:"action"`
+}
+
+func (s *Server) handleAdminKeyBatchAction(writer http.ResponseWriter, request *http.Request) {
+	var payload adminKeyBatchActionPayload
+	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid batch action request", nil)
+		return
+	}
+	if payload.Action != "enable" && payload.Action != "disable" {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "action must be enable or disable", nil)
+		return
+	}
+	ids := uniqueKeyIDs(payload.IDs)
+	if len(ids) == 0 {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "ids must contain at least one key ID", nil)
+		return
+	}
+	updated := make([]int, 0, len(ids))
+	missing := make([]int, 0)
+	if err := s.updateConfig(func(cfg *config.Config) error {
+		for _, id := range ids {
+			found := false
+			for index := range cfg.Keys {
+				if cfg.Keys[index].ID == id {
+					cfg.Keys[index].Disabled = payload.Action == "disable"
+					found = true
+					break
+				}
+			}
+			if found {
+				updated = append(updated, id)
+			} else {
+				missing = append(missing, id)
+			}
+		}
+		return nil
+	}); err != nil {
+		writeAPIError(writer, http.StatusInternalServerError, "internal_server_error", err.Error(), nil)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "updated_ids": updated, "missing_ids": missing})
+}
+
+type adminKeyBatchTestPayload struct {
+	IDs   []int  `json:"ids"`
+	Model string `json:"model"`
+}
+
+func (s *Server) handleAdminKeyBatchTest(writer http.ResponseWriter, request *http.Request) {
+	var payload adminKeyBatchTestPayload
+	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid batch test request", nil)
+		return
+	}
+	ids := uniqueKeyIDs(payload.IDs)
+	if len(ids) == 0 {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "ids must contain at least one key ID", nil)
+		return
+	}
+	model := strings.TrimSpace(payload.Model)
+	if model == "" {
+		model = s.configSnapshot().Admin.TestModel
+	}
+	results := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		result, found, err := s.testAdminKey(request.Context(), id, model)
+		if err != nil {
+			writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
+			return
+		}
+		if !found {
+			results = append(results, map[string]any{"id": id, "ok": false, "model": model, "error": "Key ID not found"})
+			continue
+		}
+		results = append(results, result)
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "model": model, "results": results})
+}
+
+func uniqueKeyIDs(ids []int) []int {
+	seen := make(map[int]struct{}, len(ids))
+	result := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		result = append(result, id)
+	}
+	return result
 }
 
 func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.Request) {
@@ -287,6 +407,7 @@ func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.
 	err := s.updateConfig(func(cfg *config.Config) error {
 		cfg.Keys = append(cfg.Keys, config.KeyConfig{
 			Name:        strings.TrimSpace(payload.Name),
+			OpenAIKeyID: strings.TrimSpace(payload.OpenAIKeyID),
 			UpstreamKey: strings.TrimSpace(payload.UpstreamKey),
 			Proxy:       strings.TrimSpace(payload.Proxy),
 			Proxies:     append([]string(nil), payload.Proxies...),
@@ -321,6 +442,7 @@ func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, 
 				continue
 			}
 			cfg.Keys[index].Name = strings.TrimSpace(payload.Name)
+			cfg.Keys[index].OpenAIKeyID = strings.TrimSpace(payload.OpenAIKeyID)
 			if strings.TrimSpace(payload.UpstreamKey) != "" {
 				cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
 			}
@@ -431,17 +553,33 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid test request", nil)
 		return
 	}
+	model := strings.TrimSpace(payload.Model)
+	if model == "" {
+		model = s.configSnapshot().Admin.TestModel
+	}
+	result, found, testErr := s.testAdminKey(request.Context(), id, model)
+	if testErr != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", testErr.Error(), nil)
+		return
+	}
+	if !found {
+		writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
+		return
+	}
+	writeJSON(writer, http.StatusOK, result)
+}
+
+func (s *Server) testAdminKey(ctx context.Context, id int, model string) (map[string]any, bool, error) {
 	s.configMu.RLock()
 	pools := append([]*proxy.Pool(nil), s.pools...)
 	s.configMu.RUnlock()
 	for _, pool := range pools {
-		response, found, testErr := pool.Test(request.Context(), id, payload.Model)
+		response, found, testErr := pool.Test(ctx, id, model)
 		if !found {
 			continue
 		}
 		if testErr != nil {
-			writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", testErr.Error(), nil)
-			return
+			return nil, true, testErr
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
@@ -451,12 +589,11 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 		}
 		success := response.StatusCode >= 200 && response.StatusCode < 300
 		if response.StatusCode >= 400 {
-			s.recordError(errorEvent{Method: http.MethodGet, Path: "/v1/models/" + payload.Model, Status: response.StatusCode, Message: "admin key test: " + message})
+			s.recordError(errorEvent{Method: http.MethodGet, Path: "/v1/models/" + model, Status: response.StatusCode, Message: "admin key test: " + message})
 		}
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": success, "status": response.StatusCode, "model": strings.TrimSpace(payload.Model), "response": message})
-		return
+		return map[string]any{"id": id, "ok": success, "status": response.StatusCode, "model": model, "response": message}, true, nil
 	}
-	writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
+	return nil, false, nil
 }
 
 func (s *Server) writeAdminPage(writer http.ResponseWriter) {

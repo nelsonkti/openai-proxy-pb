@@ -28,6 +28,7 @@ type Server struct {
 	logger     *slog.Logger
 	errors     *errorLogBuffer
 	sessions   *adminSessionStore
+	usage      *usageTracker
 	sequence   atomic.Uint64
 }
 
@@ -46,7 +47,7 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore()}, nil
+	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore(), usage: newUsageTracker(cfg.SourcePath)}, nil
 }
 
 func ensureKeyIDs(cfg *config.Config) error {
@@ -166,6 +167,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		writeAPIError(writer, http.StatusNotFound, "not_found", "only /v1/* endpoints are supported", nil)
 		return
 	}
+	if isUnsupportedDashboardPath(request.URL.Path) {
+		writeAPIError(writer, http.StatusNotFound, "unsupported_endpoint", "OpenAI dashboard and billing endpoints are not available through this API proxy; use the admin usage page for usage and billing information", nil)
+		return
+	}
 	if request.Method == http.MethodConnect || request.Method == http.MethodTrace {
 		writeAPIError(writer, http.StatusMethodNotAllowed, "invalid_request_error", "HTTP method is not supported", nil)
 		return
@@ -197,10 +202,11 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	stream := isStreaming(body)
 	var response *http.Response
+	var upstreamKeyID int
 	if stream {
-		response, err = route.pool.ForwardWithoutRetry(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
+		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKey(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
 	} else {
-		response, err = route.pool.Forward(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
+		response, upstreamKeyID, err = route.pool.ForwardWithKey(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body)
 	}
 	if err != nil {
 		s.logger.Error("upstream request failed", "request_id", requestID, "key", maskKey(key), "error", err)
@@ -216,6 +222,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if upstreamKeyID != 0 {
+		s.usage.recordRequest(upstreamKeyID)
+		response.Body = &usageTrackingBody{ReadCloser: response.Body, keyID: upstreamKeyID, tracker: s.usage}
+	}
 	if response.StatusCode >= 400 {
 		details := responseErrorDetails(response)
 		s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: response.StatusCode, Message: details})
@@ -233,6 +243,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			s.logger.Warn("response copy failed", "request_id", requestID, "error", err)
 		}
 	}
+}
+
+func isUnsupportedDashboardPath(path string) bool {
+	return path == "/v1/dashboard" || strings.HasPrefix(path, "/v1/dashboard/")
 }
 
 var errBodyTooLarge = errors.New("request body too large")

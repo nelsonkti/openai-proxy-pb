@@ -5,6 +5,7 @@
 - 支持 `/v1/chat/completions`（文生文，兼容流式 SSE）
 - 支持 `/v1/images/generations`（图片生成）
 - 支持 `/v1/models`
+- 不代理 OpenAI Dashboard/Billing 内部接口（例如 `/v1/dashboard/billing/subscription`）；用量和费用请在管理页面查看
 - 支持 `http://`、`https://`、`socks5://`、`socks5h://` 出站代理，并兼容常见拼写 `socket5h://`
 - 使用一个固定的客户端访问秘钥，并支持多个上游 OpenAI Key 按轮询或权重分配
 - 每个 Key 复用独立 HTTP Transport/连接池，带连接超时、响应头超时、请求超时、重试退避和 `Retry-After`
@@ -84,6 +85,7 @@ admin:
   enabled: true
   path: "/admin"
   api_key: "replace-with-a-long-random-admin-key"
+  test_model: "gpt-4o-mini"
 
 keys:
   - upstream_key: sk-first-key
@@ -91,3 +93,5 @@ keys:
 ```
 
 打开 `http://127.0.0.1:8080/admin` 后，先使用 `admin.api_key` 登录，页面会通过 HttpOnly 会话 Cookie 访问管理接口。页面只展示脱敏后的 Key 状态和最近 200 条错误，并可在每个 Key 行输入模型名称（例如 `gpt-4o-mini`）调用 `GET /v1/models/{model}` 测试该 Key；该测试不会创建聊天请求。管理接口仍兼容 `X-Admin-Key` 或 `Authorization: Bearer ...`，管理页面默认关闭，建议仅在内网或 HTTPS 后使用。配置文件中的每条 Key 会自动获得稳定 `id`，不要手工复用已有 ID。
+
+管理页面的“本月用量”同时提供本地代理统计和可选的 OpenAI 官方美元费用同步。将组织管理员 API Key 放在服务端环境变量 `OPENAI_ADMIN_API_KEY`，不要写入 YAML 或前端；点击“同步官网费用”会读取当前月份组织级 Costs 数据。每个上游 Key 的“OpenAI 官方 Key ID”不是 `sk-...` 秘钥字符串，而是官方账单返回的 `api_key_id`，用于费用匹配。可选地使用 `OPENAI_COSTS_API_URL` 指向兼容的 Costs API 地址。同步失败不会覆盖上一次成功的官网费用，也不会影响本地 Token 统计。

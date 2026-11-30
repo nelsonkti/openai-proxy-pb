@@ -8,6 +8,7 @@ admin:
   enabled: false
   path: "/admin"
   api_key: "change-this-admin-key"
+  test_model: "gpt-4o-mini"
 
 logging:
   path: "./logs"

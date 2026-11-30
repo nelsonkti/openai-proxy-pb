@@ -107,9 +107,10 @@ type ServerConfig struct {
 }
 
 type AdminConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Path    string `yaml:"path"`
-	APIKey  string `yaml:"api_key"`
+	Enabled   bool   `yaml:"enabled"`
+	Path      string `yaml:"path"`
+	APIKey    string `yaml:"api_key"`
+	TestModel string `yaml:"test_model"`
 }
 
 type LoggingConfig struct {
@@ -138,6 +139,7 @@ type UpstreamConfig struct {
 type KeyConfig struct {
 	ID          int      `yaml:"id,omitempty"`
 	Name        string   `yaml:"name,omitempty"`
+	OpenAIKeyID string   `yaml:"openai_key_id,omitempty"`
 	Key         string   `yaml:"key"`
 	UpstreamKey string   `yaml:"upstream_key"`
 	Proxy       string   `yaml:"proxy"`
@@ -256,6 +258,10 @@ func (c *Config) SetDefaultsAndValidate() error {
 		c.Admin.Path = "/admin"
 	}
 	c.Admin.APIKey = strings.TrimSpace(c.Admin.APIKey)
+	c.Admin.TestModel = strings.TrimSpace(c.Admin.TestModel)
+	if c.Admin.TestModel == "" {
+		c.Admin.TestModel = "gpt-4o-mini"
+	}
 	if c.Admin.Enabled && c.Admin.APIKey == "" {
 		return fmt.Errorf("admin.api_key is required when admin.enabled is true")
 	}

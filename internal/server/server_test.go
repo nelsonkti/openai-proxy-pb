@@ -115,6 +115,28 @@ func TestServeHTTPRejectsUnknownKey(t *testing.T) {
 	}
 }
 
+func TestServeHTTPRejectsDashboardEndpointsWithoutForwarding(t *testing.T) {
+	forwarded := false
+	service := newTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		forwarded = true
+		writer.WriteHeader(http.StatusOK)
+	}))
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/dashboard/billing/subscription", nil)
+	request.Header.Set("Authorization", "Bearer client")
+	recorder := httptest.NewRecorder()
+	service.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if forwarded {
+		t.Fatal("dashboard request was forwarded upstream")
+	}
+	if !strings.Contains(recorder.Body.String(), "dashboard and billing endpoints") {
+		t.Fatalf("body = %s", recorder.Body.String())
+	}
+}
+
 func TestServeHTTPUsesProjectKeyOutsideKeys(t *testing.T) {
 	var calls int
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -273,6 +295,14 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	if !strings.Contains(keyBody, "drawerShade") || !strings.Contains(keyBody, "openKeyDrawer") {
 		t.Fatalf("key page missing drawer editing: %s", keyBody)
 	}
+	for _, fragment := range []string{"keyFilter", "usageRequests", "usageKeys", "本月清零", "官网费用"} {
+		if !strings.Contains(keyBody, fragment) {
+			t.Fatalf("key page missing usage/filter feature %q", fragment)
+		}
+	}
+	if !strings.Contains(keyBody, `class="authPending"`) || !strings.Contains(keyBody, "正在验证登录状态") {
+		t.Fatalf("key page missing auth transition state: %s", keyBody)
+	}
 
 	logsPage := httptest.NewRecorder()
 	service.ServeHTTP(logsPage, httptest.NewRequest(http.MethodGet, "/admin/logs", nil))
@@ -282,6 +312,9 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	logsBody := logsPage.Body.String()
 	if !strings.Contains(logsBody, "运行日志") || !strings.Contains(logsBody, "loadLogs") {
 		t.Fatalf("logs page missing log content: %s", logsBody)
+	}
+	if !strings.Contains(logsBody, `class="authPending"`) || !strings.Contains(logsBody, "正在验证登录状态") {
+		t.Fatalf("logs page missing auth transition state: %s", logsBody)
 	}
 
 	unauthorizedLogs := httptest.NewRecorder()
@@ -303,5 +336,141 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	service.ServeHTTP(authorizedLogs, authorizedLogsRequest)
 	if authorizedLogs.Code != http.StatusOK {
 		t.Fatalf("authorized logs status = %d, body = %s", authorizedLogs.Code, authorizedLogs.Body.String())
+	}
+}
+
+func TestUsageStatsTrackUpstreamResponseAndReset(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"id":"chatcmpl-test","usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}`))
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys:     []config.KeyConfig{{ID: 4, Name: "主账号", Key: "client", UpstreamKey: "upstream"}},
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[]}`))
+	request.Header.Set("Authorization", "Bearer client")
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	service.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("proxy status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+
+	status := service.usage.snapshot()
+	if status.Total.Requests != 1 || status.Total.PromptTokens != 11 || status.Total.CompletionTokens != 7 || status.Total.TotalTokens != 18 {
+		t.Fatalf("usage total = %+v", status.Total)
+	}
+	if got := status.Keys["4"]; got.TotalTokens != 18 || got.Requests != 1 {
+		t.Fatalf("usage key = %+v", got)
+	}
+
+	service.usage.reset()
+	status = service.usage.snapshot()
+	if status.Total != (usageTotals{}) || len(status.Keys) != 0 {
+		t.Fatalf("usage after reset = %+v", status)
+	}
+}
+
+func TestAdminBatchKeyActionsAndTests(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v1/models/gpt-4o-mini" {
+			t.Fatalf("test path = %s", request.URL.Path)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"id":"gpt-4o-mini"}`))
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret", TestModel: "gpt-4o-mini"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys: []config.KeyConfig{
+			{ID: 1, Name: "一号", Key: "client", UpstreamKey: "upstream-one"},
+			{ID: 2, Name: "二号", Key: "client", UpstreamKey: "upstream-two"},
+		},
+	})
+
+	login := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	loginRequest.Header.Set("Content-Type", "application/json")
+	service.ServeHTTP(login, loginRequest)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d, body = %s", login.Code, login.Body.String())
+	}
+	cookie := login.Result().Cookies()[0]
+
+	action := httptest.NewRecorder()
+	actionRequest := httptest.NewRequest(http.MethodPost, "/admin/api/keys/batch/action", strings.NewReader(`{"ids":[1,2,2],"action":"disable"}`))
+	actionRequest.AddCookie(cookie)
+	service.ServeHTTP(action, actionRequest)
+	if action.Code != http.StatusOK || !strings.Contains(action.Body.String(), `"updated_ids":[1,2]`) {
+		t.Fatalf("batch action status = %d, body = %s", action.Code, action.Body.String())
+	}
+	for _, key := range service.configSnapshot().Keys {
+		if !key.Disabled {
+			t.Fatalf("key %d was not disabled", key.ID)
+		}
+	}
+
+	testRecorder := httptest.NewRecorder()
+	testRequest := httptest.NewRequest(http.MethodPost, "/admin/api/keys/batch/test", strings.NewReader(`{"ids":[1,2]}`))
+	testRequest.AddCookie(cookie)
+	service.ServeHTTP(testRecorder, testRequest)
+	if testRecorder.Code != http.StatusOK || strings.Count(testRecorder.Body.String(), `"ok":true`) < 2 {
+		t.Fatalf("batch test status = %d, body = %s", testRecorder.Code, testRecorder.Body.String())
+	}
+}
+
+func TestAdminKeyTestUsesDefaultModel(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v1/models/default-model" {
+			t.Fatalf("test path = %s", request.URL.Path)
+		}
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret", TestModel: "default-model"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys:     []config.KeyConfig{{ID: 1, Key: "client", UpstreamKey: "upstream"}},
+	})
+
+	login := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	service.ServeHTTP(login, loginRequest)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d", login.Code)
+	}
+
+	testRecorder := httptest.NewRecorder()
+	testRequest := httptest.NewRequest(http.MethodPost, "/admin/api/keys/1/test", strings.NewReader(`{}`))
+	testRequest.AddCookie(login.Result().Cookies()[0])
+	service.ServeHTTP(testRecorder, testRequest)
+	if testRecorder.Code != http.StatusOK || !strings.Contains(testRecorder.Body.String(), `"model":"default-model"`) {
+		t.Fatalf("test status = %d, body = %s", testRecorder.Code, testRecorder.Body.String())
+	}
+}
+
+func TestServeHTTPTracksStreamingUsage(t *testing.T) {
+	service := newTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(writer, "data: {\"choices\":[]}\n\n")
+		_, _ = io.WriteString(writer, "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5,\"total_tokens\":18}}\n\n")
+		_, _ = io.WriteString(writer, "data: [DONE]\n\n")
+	}))
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"stream":true}`))
+	request.Header.Set("Authorization", "Bearer client")
+	recorder := httptest.NewRecorder()
+	service.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	usage := service.usage.snapshot()
+	if usage.Total.PromptTokens != 13 || usage.Total.CompletionTokens != 5 || usage.Total.TotalTokens != 18 {
+		t.Fatalf("stream usage = %+v", usage.Total)
 	}
 }

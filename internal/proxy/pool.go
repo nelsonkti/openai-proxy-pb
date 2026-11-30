@@ -40,6 +40,7 @@ type poolEntry struct {
 type KeyStatus struct {
 	ID              int       `json:"id"`
 	Name            string    `json:"name,omitempty"`
+	OpenAIKeyID     string    `json:"openai_key_id,omitempty"`
 	UpstreamKey     string    `json:"upstream_key"`
 	ProxyConfigured bool      `json:"proxy_configured"`
 	ProxyCount      int       `json:"proxy_count,omitempty"`
@@ -80,11 +81,21 @@ func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset i
 }
 
 func (p *Pool) Forward(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, error) {
-	return p.forward(ctx, method, requestPath, headers, body, true)
+	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, true)
+	return response, err
 }
 
 func (p *Pool) ForwardWithoutRetry(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, error) {
-	return p.forward(ctx, method, requestPath, headers, body, false)
+	response, _, err := p.forwardWithKey(ctx, method, requestPath, headers, body, false)
+	return response, err
+}
+
+func (p *Pool) ForwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, int, error) {
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, true)
+}
+
+func (p *Pool) ForwardWithoutRetryWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, int, error) {
+	return p.forwardWithKey(ctx, method, requestPath, headers, body, false)
 }
 
 func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, bool, error) {
@@ -106,10 +117,10 @@ func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, 
 	return nil, false, nil
 }
 
-func (p *Pool) forward(ctx context.Context, method, requestPath string, headers http.Header, body []byte, allowRetry bool) (*http.Response, error) {
+func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte, allowRetry bool) (*http.Response, int, error) {
 	entries := p.orderedActiveEntries()
 	if len(entries) == 0 {
-		return nil, ErrNoActiveKeys
+		return nil, 0, ErrNoActiveKeys
 	}
 	for offset, entry := range entries {
 		var response *http.Response
@@ -120,20 +131,20 @@ func (p *Pool) forward(ctx context.Context, method, requestPath string, headers 
 			response, err = entry.client.ForwardWithoutRetry(ctx, method, requestPath, headers, body)
 		}
 		if err != nil {
-			return nil, err
+			return nil, entry.id, err
 		}
 		if !IsQuotaExhausted(response) {
-			return response, nil
+			return response, entry.id, nil
 		}
 		p.Disable(entry.id, quotaReason(response))
 		if offset+1 == len(entries) {
-			return response, nil
+			return response, entry.id, nil
 		}
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
 	}
-	return nil, ErrNoActiveKeys
+	return nil, 0, ErrNoActiveKeys
 }
 
 func (p *Pool) orderedActiveEntries() []*poolEntry {
@@ -230,6 +241,7 @@ func (p *Pool) Statuses() []KeyStatus {
 		status := KeyStatus{
 			ID:              entry.id,
 			Name:            entry.key.Name,
+			OpenAIKeyID:     entry.key.OpenAIKeyID,
 			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
 			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
 			ProxyCount:      len(entry.key.Proxies),
