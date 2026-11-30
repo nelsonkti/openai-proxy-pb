@@ -72,7 +72,7 @@ func newUsageTracker(configPath string) *usageTracker {
 	return tracker
 }
 
-func usagePeriod() string { return time.Now().Format("2006-01") }
+func usagePeriod() string { return usagePeriodAt(nowInBeijing()) }
 
 func (t *usageTracker) ensurePeriodLocked() {
 	period := usagePeriod()

@@ -6,6 +6,7 @@
 - 支持 `/v1/images/generations`（图片生成）
 - 支持 `/v1/models`
 - 不代理 OpenAI Dashboard/Billing 内部接口（例如 `/v1/dashboard/billing/subscription`）；用量和费用请在管理页面查看
+- 日志、Key 状态时间和用量月份统一按北京时间（`Asia/Shanghai`）记录与展示，不修改服务器系统时区
 - 支持 `http://`、`https://`、`socks5://`、`socks5h://` 出站代理，并兼容常见拼写 `socket5h://`
 - 使用一个固定的客户端访问秘钥，并支持多个上游 OpenAI Key 按轮询或权重分配
 - 每个 Key 复用独立 HTTP Transport/连接池，带连接超时、响应头超时、请求超时、重试退避和 `Retry-After`

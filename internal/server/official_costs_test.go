@@ -42,8 +42,8 @@ func TestFetchOfficialCostsAggregatesMonthlyBuckets(t *testing.T) {
 	if receivedQuery.Get("bucket_width") != "1d" || receivedQuery.Get("group_by[]") != "api_key_id" || receivedQuery.Get("limit") != "31" {
 		t.Fatalf("query = %v", receivedQuery)
 	}
-	start, _ := time.ParseInLocation(time.RFC3339, "2026-11-01T00:00:00Z", time.UTC)
-	if receivedQuery.Get("start_time") != "1793491200" || start.Unix() != 1793491200 {
+	start, _ := time.ParseInLocation(time.RFC3339, "2026-11-01T00:00:00+08:00", time.FixedZone("CST", 8*60*60))
+	if receivedQuery.Get("start_time") != "1793462400" || start.Unix() != 1793462400 {
 		t.Fatalf("start_time = %q", receivedQuery.Get("start_time"))
 	}
 }

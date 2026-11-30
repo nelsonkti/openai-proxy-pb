@@ -43,7 +43,7 @@ func (s *Server) syncOfficialCosts(ctx context.Context) error {
 		endpoint = defaultOfficialCostsURL
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	total, byKey, syncedAt, err := fetchOfficialCosts(ctx, client, endpoint, apiKey, time.Now())
+	total, byKey, syncedAt, err := fetchOfficialCosts(ctx, client, endpoint, apiKey, nowInBeijing())
 	if err != nil {
 		return s.setOfficialCostError(err)
 	}
@@ -67,10 +67,11 @@ func fetchOfficialCosts(ctx context.Context, client *http.Client, endpoint, apiK
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return 0, nil, time.Time{}, fmt.Errorf("invalid OpenAI costs endpoint")
 	}
-	start := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	beijingNow := now.In(beijingLocation)
+	start := time.Date(beijingNow.Year(), beijingNow.Month(), 1, 0, 0, 0, 0, beijingLocation)
 	query := base.Query()
 	query.Set("start_time", strconv.FormatInt(start.Unix(), 10))
-	query.Set("end_time", strconv.FormatInt(now.UTC().Unix(), 10))
+	query.Set("end_time", strconv.FormatInt(beijingNow.Unix(), 10))
 	query.Set("bucket_width", "1d")
 	query.Set("group_by[]", "api_key_id")
 	query.Set("limit", "31")
@@ -122,7 +123,7 @@ func fetchOfficialCosts(ctx context.Context, client *http.Client, endpoint, apiK
 		pageURL.RawQuery = pageQuery.Encode()
 		nextURL = pageURL.String()
 	}
-	return total, byKey, now, nil
+	return total, byKey, beijingNow, nil
 }
 
 func compactErrorBody(body []byte) string {

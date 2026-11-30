@@ -26,6 +26,16 @@ type Pool struct {
 	selectionMu sync.Mutex
 }
 
+var beijingLocation = loadBeijingLocation()
+
+func loadBeijingLocation() *time.Location {
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err == nil {
+		return location
+	}
+	return time.FixedZone("Asia/Shanghai", 8*60*60)
+}
+
 type poolEntry struct {
 	id            int
 	key           config.KeyConfig
@@ -72,7 +82,7 @@ func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset i
 		entry := &poolEntry{id: id, key: key, client: client}
 		if key.Disabled {
 			entry.disabled = true
-			entry.disabledAt = time.Now()
+			entry.disabledAt = time.Now().In(beijingLocation)
 			entry.reason = "configured disabled"
 		}
 		entries = append(entries, entry)
@@ -209,7 +219,7 @@ func (p *Pool) Disable(id int, reason string) bool {
 			return false
 		}
 		entry.disabled = true
-		entry.disabledAt = time.Now()
+		entry.disabledAt = time.Now().In(beijingLocation)
 		entry.reason = reason
 		return true
 	}

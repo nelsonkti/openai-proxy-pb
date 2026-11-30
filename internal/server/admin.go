@@ -80,7 +80,7 @@ func (s *adminSessionStore) revoke(token string) {
 func newErrorLogBuffer(limit int) *errorLogBuffer { return &errorLogBuffer{limit: limit} }
 
 func (b *errorLogBuffer) add(event errorEvent) {
-	event.At = time.Now()
+	event.At = nowInBeijing()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.entries = append(b.entries, event)
