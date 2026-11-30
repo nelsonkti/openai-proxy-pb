@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +102,26 @@ func TestDurationAndSizeYAML(t *testing.T) {
 	}
 	if strings.Contains(cfg.Upstream.BaseURL, " ") {
 		t.Fatalf("unexpected whitespace in upstream URL")
+	}
+}
+
+func TestSaveAndLoadManagedKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := Config{ProjectKey: "client", Keys: []KeyConfig{{ID: 7, Key: "client", UpstreamKey: "upstream", Strategy: "fixed", Disabled: true}}}
+	if err := cfg.SetDefaultsAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Keys[0].ID != 7 || !loaded.Keys[0].Disabled {
+		t.Fatalf("loaded managed key = %+v", loaded.Keys[0])
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
 	}
 }

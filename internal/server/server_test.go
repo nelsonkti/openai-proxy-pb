@@ -185,3 +185,60 @@ func TestAdminLoginSessionAndKeyModelTest(t *testing.T) {
 		t.Fatalf("key test = %d, body = %s", testRecorder.Code, testRecorder.Body.String())
 	}
 }
+
+func TestAdminKeyCRUD(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"id":"gpt-4o-mini"}`))
+	}))
+	defer upstreamServer.Close()
+
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys:     []config.KeyConfig{{Key: "client", UpstreamKey: "upstream"}},
+	})
+
+	login := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	login.Header.Set("Content-Type", "application/json")
+	loginRecorder := httptest.NewRecorder()
+	service.ServeHTTP(loginRecorder, login)
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("login status = %d", loginRecorder.Code)
+	}
+	cookie := loginRecorder.Result().Cookies()[0]
+
+	create := httptest.NewRequest(http.MethodPost, "/admin/api/keys", strings.NewReader(`{"client_key":"client-two","upstream_key":"upstream-two","strategy":"round_robin","proxies":["http://127.0.0.1:7890"]}`))
+	create.Header.Set("Content-Type", "application/json")
+	create.AddCookie(cookie)
+	createRecorder := httptest.NewRecorder()
+	service.ServeHTTP(createRecorder, create)
+	if createRecorder.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", createRecorder.Code, createRecorder.Body.String())
+	}
+
+	status := httptest.NewRequest(http.MethodGet, "/admin/api/status", nil)
+	status.AddCookie(cookie)
+	statusRecorder := httptest.NewRecorder()
+	service.ServeHTTP(statusRecorder, status)
+	if statusRecorder.Code != http.StatusOK || !strings.Contains(statusRecorder.Body.String(), "clie...-two") {
+		t.Fatalf("status = %d, body = %s", statusRecorder.Code, statusRecorder.Body.String())
+	}
+
+	update := httptest.NewRequest(http.MethodPut, "/admin/api/keys/2", strings.NewReader(`{"client_key":"client-two-updated","upstream_key":"upstream-three","strategy":"fixed"}`))
+	update.Header.Set("Content-Type", "application/json")
+	update.AddCookie(cookie)
+	updateRecorder := httptest.NewRecorder()
+	service.ServeHTTP(updateRecorder, update)
+	if updateRecorder.Code != http.StatusOK {
+		t.Fatalf("update status = %d, body = %s", updateRecorder.Code, updateRecorder.Body.String())
+	}
+
+	delete := httptest.NewRequest(http.MethodDelete, "/admin/api/keys/2", nil)
+	delete.AddCookie(cookie)
+	deleteRecorder := httptest.NewRecorder()
+	service.ServeHTTP(deleteRecorder, delete)
+	if deleteRecorder.Code != http.StatusOK {
+		t.Fatalf("delete status = %d, body = %s", deleteRecorder.Code, deleteRecorder.Body.String())
+	}
+}

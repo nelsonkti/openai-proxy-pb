@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,13 +20,15 @@ import (
 )
 
 type Server struct {
-	config   config.Config
-	routes   map[string]*keyRoute
-	pools    []*proxy.Pool
-	logger   *slog.Logger
-	errors   *errorLogBuffer
-	sessions *adminSessionStore
-	sequence atomic.Uint64
+	configMu   sync.RWMutex
+	mutationMu sync.Mutex
+	config     config.Config
+	routes     map[string]*keyRoute
+	pools      []*proxy.Pool
+	logger     *slog.Logger
+	errors     *errorLogBuffer
+	sessions   *adminSessionStore
+	sequence   atomic.Uint64
 }
 
 type keyRoute struct {
@@ -36,26 +39,105 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if err := ensureKeyIDs(&cfg); err != nil {
+		return nil, err
+	}
+	routes, pools, err := buildRoutes(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore()}, nil
+}
+
+func ensureKeyIDs(cfg *config.Config) error {
+	seen := make(map[int]struct{}, len(cfg.Keys))
+	next := 1
+	for index := range cfg.Keys {
+		if cfg.Keys[index].ID == 0 {
+			for {
+				if _, exists := seen[next]; !exists {
+					cfg.Keys[index].ID = next
+					break
+				}
+				next++
+			}
+		}
+		if _, exists := seen[cfg.Keys[index].ID]; exists {
+			return fmt.Errorf("duplicate key id %d", cfg.Keys[index].ID)
+		}
+		seen[cfg.Keys[index].ID] = struct{}{}
+		if cfg.Keys[index].ID >= next {
+			next = cfg.Keys[index].ID + 1
+		}
+	}
+	return nil
+}
+
+func buildRoutes(cfg config.Config) (map[string]*keyRoute, []*proxy.Pool, error) {
 	groups := make(map[string][]config.KeyConfig, len(cfg.Keys))
 	for _, key := range cfg.Keys {
 		groups[key.Key] = append(groups[key.Key], key)
 	}
 	routes := make(map[string]*keyRoute, len(groups)+1)
 	pools := make([]*proxy.Pool, 0, len(groups))
-	keyID := 1
 	for clientKey, keys := range groups {
-		pool, err := proxy.NewPool(keys, cfg.Upstream, keyID)
+		pool, err := proxy.NewPool(keys, cfg.Upstream, 1)
 		if err != nil {
-			return nil, fmt.Errorf("create client pool for key %s: %w", proxy.MaskSecret(clientKey), err)
+			return nil, nil, fmt.Errorf("create client pool for key %s: %w", proxy.MaskSecret(clientKey), err)
 		}
-		keyID += len(keys)
 		routes[clientKey] = &keyRoute{pool: pool}
 		pools = append(pools, pool)
 	}
 	if cfg.ProjectKey != "" && len(cfg.Keys) == 1 {
 		routes[cfg.ProjectKey] = routes[cfg.Keys[0].Key]
 	}
-	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore()}, nil
+	return routes, pools, nil
+}
+
+func (s *Server) configSnapshot() config.Config {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	cfg := s.config
+	cfg.Keys = append([]config.KeyConfig(nil), s.config.Keys...)
+	for index := range cfg.Keys {
+		cfg.Keys[index].Proxies = append([]string(nil), cfg.Keys[index].Proxies...)
+	}
+	cfg.Upstream.RetryStatusCodes = append([]int(nil), s.config.Upstream.RetryStatusCodes...)
+	return cfg
+}
+
+func (s *Server) updateConfig(update func(*config.Config) error) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	cfg := s.configSnapshot()
+	if err := update(&cfg); err != nil {
+		return err
+	}
+	return s.commitConfigLocked(cfg)
+}
+
+func (s *Server) commitConfigLocked(cfg config.Config) error {
+	if err := cfg.SetDefaultsAndValidate(); err != nil {
+		return err
+	}
+	if err := ensureKeyIDs(&cfg); err != nil {
+		return err
+	}
+	routes, pools, err := buildRoutes(cfg)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.SourcePath) != "" {
+		if err := cfg.Save(cfg.SourcePath); err != nil {
+			return err
+		}
+	}
+	s.configMu.Lock()
+	s.config = cfg
+	s.routes = routes
+	s.pools = pools
+	s.configMu.Unlock()
+	return nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -79,7 +161,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.logger.Info("request completed", "request_id", requestID, "method", request.Method, "path", request.URL.Path, "status", responseWriter.status(), "bytes", responseWriter.bytesWritten, "duration", time.Since(started))
 	}()
 
-	if s.config.Admin.Enabled && s.isAdminPath(request.URL.Path) {
+	cfg := s.configSnapshot()
+	if cfg.Admin.Enabled && (request.URL.Path == cfg.Admin.Path || strings.HasPrefix(request.URL.Path, cfg.Admin.Path+"/")) {
 		s.handleAdmin(writer, request)
 		return
 	}
@@ -106,13 +189,16 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		writeAPIError(writer, http.StatusUnauthorized, "invalid_api_key", "Missing or invalid API key", nil)
 		return
 	}
+	s.configMu.RLock()
 	route, ok := s.routes[key]
+	maxBodyBytes := int64(s.config.Server.MaxBodyBytes)
+	s.configMu.RUnlock()
 	if !ok {
 		writeAPIError(writer, http.StatusUnauthorized, "invalid_api_key", "Incorrect API key provided", nil)
 		return
 	}
 
-	body, err := readBody(request, int64(s.config.Server.MaxBodyBytes))
+	body, err := readBody(request, maxBodyBytes)
 	if err != nil {
 		if errors.Is(err, errBodyTooLarge) {
 			writeAPIError(writer, http.StatusRequestEntityTooLarge, "invalid_request_error", "Request body is too large", nil)

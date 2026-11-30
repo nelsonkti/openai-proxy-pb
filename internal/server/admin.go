@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"openai-proxy/internal/config"
 	"openai-proxy/internal/proxy"
 )
 
@@ -106,7 +107,8 @@ func (s *Server) recordError(event errorEvent) {
 }
 
 func (s *Server) sanitizeMessage(message string) string {
-	for _, key := range s.config.Keys {
+	cfg := s.configSnapshot()
+	for _, key := range cfg.Keys {
 		for _, secret := range []string{key.Key, key.UpstreamKey} {
 			secret = strings.TrimSpace(secret)
 			if secret != "" {
@@ -114,18 +116,20 @@ func (s *Server) sanitizeMessage(message string) string {
 			}
 		}
 	}
-	if s.config.Admin.APIKey != "" {
-		message = strings.ReplaceAll(message, s.config.Admin.APIKey, proxy.MaskSecret(s.config.Admin.APIKey))
+	if cfg.Admin.APIKey != "" {
+		message = strings.ReplaceAll(message, cfg.Admin.APIKey, proxy.MaskSecret(cfg.Admin.APIKey))
 	}
 	return message
 }
 
 func (s *Server) isAdminPath(path string) bool {
-	return path == s.config.Admin.Path || strings.HasPrefix(path, s.config.Admin.Path+"/")
+	pathPrefix := s.configSnapshot().Admin.Path
+	return path == pathPrefix || strings.HasPrefix(path, pathPrefix+"/")
 }
 
 func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) {
-	relative := strings.TrimPrefix(request.URL.Path, s.config.Admin.Path)
+	adminPath := s.configSnapshot().Admin.Path
+	relative := strings.TrimPrefix(request.URL.Path, adminPath)
 	if relative == "" || relative == "/" {
 		if request.Method != http.MethodGet {
 			writeAPIError(writer, http.StatusMethodNotAllowed, "invalid_request_error", "HTTP method is not supported", nil)
@@ -151,6 +155,12 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminStatus(writer)
 	case relative == "/api/logs" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, s.errors.list())
+	case relative == "/api/keys" && request.Method == http.MethodPost:
+		s.handleAdminKeyCreate(writer, request)
+	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodPut:
+		s.handleAdminKeyUpdate(writer, strings.TrimPrefix(relative, "/api/keys/"), request)
+	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodDelete:
+		s.handleAdminKeyDelete(writer, strings.TrimPrefix(relative, "/api/keys/"))
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodPost:
 		value := strings.TrimPrefix(relative, "/api/keys/")
 		if strings.HasSuffix(value, "/test") {
@@ -164,6 +174,7 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (s *Server) authorizeAdmin(request *http.Request) bool {
+	cfg := s.configSnapshot()
 	provided := strings.TrimSpace(request.Header.Get("X-Admin-Key"))
 	if provided == "" {
 		value := strings.TrimSpace(request.Header.Get("Authorization"))
@@ -171,17 +182,18 @@ func (s *Server) authorizeAdmin(request *http.Request) bool {
 			provided = strings.TrimSpace(value[7:])
 		}
 	}
-	if provided == "" || s.config.Admin.APIKey == "" {
+	if provided == "" || cfg.Admin.APIKey == "" {
 		if s.sessions == nil {
 			return false
 		}
 		cookie, err := request.Cookie(adminSessionCookie)
 		return err == nil && s.sessions.valid(cookie.Value)
 	}
-	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.config.Admin.APIKey)) == 1
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.Admin.APIKey)) == 1
 }
 
 func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Request) {
+	cfg := s.configSnapshot()
 	var payload struct {
 		APIKey string `json:"api_key"`
 	}
@@ -189,7 +201,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid login request", nil)
 		return
 	}
-	if s.config.Admin.APIKey == "" || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(payload.APIKey)), []byte(s.config.Admin.APIKey)) != 1 {
+	if cfg.Admin.APIKey == "" || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(payload.APIKey)), []byte(cfg.Admin.APIKey)) != 1 {
 		writeAPIError(writer, http.StatusUnauthorized, "invalid_api_key", "Invalid admin API key", nil)
 		return
 	}
@@ -198,7 +210,7 @@ func (s *Server) handleAdminLogin(writer http.ResponseWriter, request *http.Requ
 		writeAPIError(writer, http.StatusInternalServerError, "internal_server_error", "Unable to create admin session", nil)
 		return
 	}
-	http.SetCookie(writer, &http.Cookie{Name: adminSessionCookie, Value: token, Path: s.config.Admin.Path, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(s.sessions.expires.Seconds())})
+	http.SetCookie(writer, &http.Cookie{Name: adminSessionCookie, Value: token, Path: cfg.Admin.Path, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(s.sessions.expires.Seconds())})
 	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -206,16 +218,127 @@ func (s *Server) handleAdminLogout(writer http.ResponseWriter, request *http.Req
 	if cookie, err := request.Cookie(adminSessionCookie); err == nil && s.sessions != nil {
 		s.sessions.revoke(cookie.Value)
 	}
-	http.SetCookie(writer, &http.Cookie{Name: adminSessionCookie, Value: "", Path: s.config.Admin.Path, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(writer, &http.Cookie{Name: adminSessionCookie, Value: "", Path: s.configSnapshot().Admin.Path, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
+	s.configMu.RLock()
+	pools := append([]*proxy.Pool(nil), s.pools...)
+	s.configMu.RUnlock()
 	statuses := make([]proxy.KeyStatus, 0)
-	for _, pool := range s.pools {
+	for _, pool := range pools {
 		statuses = append(statuses, pool.Statuses()...)
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"keys": statuses, "error_count": len(s.errors.list())})
+}
+
+type adminKeyPayload struct {
+	ClientKey   string   `json:"client_key"`
+	UpstreamKey string   `json:"upstream_key"`
+	Proxy       string   `json:"proxy"`
+	Proxies     []string `json:"proxies"`
+	Strategy    string   `json:"strategy"`
+}
+
+func (s *Server) handleAdminKeyCreate(writer http.ResponseWriter, request *http.Request) {
+	var payload adminKeyPayload
+	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key request", nil)
+		return
+	}
+	if strings.TrimSpace(payload.UpstreamKey) == "" {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "upstream_key is required", nil)
+		return
+	}
+	err := s.updateConfig(func(cfg *config.Config) error {
+		cfg.Keys = append(cfg.Keys, config.KeyConfig{
+			Key:         strings.TrimSpace(payload.ClientKey),
+			UpstreamKey: strings.TrimSpace(payload.UpstreamKey),
+			Proxy:       strings.TrimSpace(payload.Proxy),
+			Proxies:     append([]string(nil), payload.Proxies...),
+			Strategy:    strings.TrimSpace(payload.Strategy),
+		})
+		return nil
+	})
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
+		return
+	}
+	writeJSON(writer, http.StatusCreated, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, request *http.Request) {
+	id, err := strconv.Atoi(strings.Trim(value, "/"))
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key ID", nil)
+		return
+	}
+	var payload adminKeyPayload
+	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key request", nil)
+		return
+	}
+	found := false
+	err = s.updateConfig(func(cfg *config.Config) error {
+		for index := range cfg.Keys {
+			if cfg.Keys[index].ID != id {
+				continue
+			}
+			if strings.TrimSpace(payload.UpstreamKey) == "" {
+				return fmt.Errorf("upstream_key is required")
+			}
+			cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
+			if strings.TrimSpace(payload.ClientKey) != "" {
+				cfg.Keys[index].Key = strings.TrimSpace(payload.ClientKey)
+			}
+			cfg.Keys[index].Proxy = strings.TrimSpace(payload.Proxy)
+			cfg.Keys[index].Proxies = append([]string(nil), payload.Proxies...)
+			cfg.Keys[index].Strategy = strings.TrimSpace(payload.Strategy)
+			found = true
+			return nil
+		}
+		return nil
+	})
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
+		return
+	}
+	if !found {
+		writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAdminKeyDelete(writer http.ResponseWriter, value string) {
+	id, err := strconv.Atoi(strings.Trim(value, "/"))
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key ID", nil)
+		return
+	}
+	found := false
+	err = s.updateConfig(func(cfg *config.Config) error {
+		filtered := cfg.Keys[:0]
+		for _, key := range cfg.Keys {
+			if key.ID == id {
+				found = true
+				continue
+			}
+			filtered = append(filtered, key)
+		}
+		cfg.Keys = filtered
+		return nil
+	})
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
+		return
+	}
+	if !found {
+		writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleAdminKeyAction(writer http.ResponseWriter, value string) {
@@ -229,19 +352,26 @@ func (s *Server) handleAdminKeyAction(writer http.ResponseWriter, value string) 
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key ID", nil)
 		return
 	}
-	changed := false
-	for _, pool := range s.pools {
-		switch parts[1] {
-		case "enable":
-			changed = pool.Enable(id) || changed
-		case "disable":
-			changed = pool.Disable(id, "manually disabled") || changed
-		default:
-			writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Unsupported key action", nil)
-			return
-		}
+	if parts[1] != "enable" && parts[1] != "disable" {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Unsupported key action", nil)
+		return
 	}
-	if !changed {
+	found := false
+	err = s.updateConfig(func(cfg *config.Config) error {
+		for index := range cfg.Keys {
+			if cfg.Keys[index].ID == id {
+				cfg.Keys[index].Disabled = parts[1] == "disable"
+				found = true
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeAPIError(writer, http.StatusInternalServerError, "internal_server_error", err.Error(), nil)
+		return
+	}
+	if !found {
 		writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found or already in requested state", nil)
 		return
 	}
@@ -261,7 +391,10 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid test request", nil)
 		return
 	}
-	for _, pool := range s.pools {
+	s.configMu.RLock()
+	pools := append([]*proxy.Pool(nil), s.pools...)
+	s.configMu.RUnlock()
+	for _, pool := range pools {
 		response, found, testErr := pool.Test(request.Context(), id, payload.Model)
 		if !found {
 			continue
@@ -289,7 +422,7 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 func (s *Server) writeAdminPage(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(writer, adminPage)
+	_, _ = io.WriteString(writer, adminPageNew)
 }
 
 func responseErrorDetails(response *http.Response) string {

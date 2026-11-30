@@ -35,12 +35,15 @@ type poolEntry struct {
 }
 
 type KeyStatus struct {
-	ID           int       `json:"id"`
-	ClientKey    string    `json:"client_key"`
-	UpstreamKey  string    `json:"upstream_key"`
-	Enabled      bool      `json:"enabled"`
-	DisabledAt   time.Time `json:"disabled_at,omitempty"`
-	DisableCause string    `json:"disable_cause,omitempty"`
+	ID              int       `json:"id"`
+	ClientKey       string    `json:"client_key"`
+	UpstreamKey     string    `json:"upstream_key"`
+	ProxyConfigured bool      `json:"proxy_configured"`
+	ProxyCount      int       `json:"proxy_count,omitempty"`
+	Strategy        string    `json:"strategy"`
+	Enabled         bool      `json:"enabled"`
+	DisabledAt      time.Time `json:"disabled_at,omitempty"`
+	DisableCause    string    `json:"disable_cause,omitempty"`
 }
 
 func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset int) (*Pool, error) {
@@ -53,7 +56,17 @@ func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset i
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, &poolEntry{id: idOffset + index, key: key, client: client})
+		id := key.ID
+		if id == 0 {
+			id = idOffset + index
+		}
+		entry := &poolEntry{id: id, key: key, client: client}
+		if key.Disabled {
+			entry.disabled = true
+			entry.disabledAt = time.Now()
+			entry.reason = "configured disabled"
+		}
+		entries = append(entries, entry)
 	}
 	return &Pool{entries: entries}, nil
 }
@@ -171,12 +184,15 @@ func (p *Pool) Statuses() []KeyStatus {
 	for _, entry := range p.entries {
 		entry.mu.RLock()
 		status := KeyStatus{
-			ID:           entry.id,
-			ClientKey:    MaskSecret(entry.key.Key),
-			UpstreamKey:  MaskSecret(entry.key.UpstreamKey),
-			Enabled:      !entry.disabled,
-			DisabledAt:   entry.disabledAt,
-			DisableCause: entry.reason,
+			ID:              entry.id,
+			ClientKey:       MaskSecret(entry.key.Key),
+			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
+			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
+			ProxyCount:      len(entry.key.Proxies),
+			Strategy:        entry.key.Strategy,
+			Enabled:         !entry.disabled,
+			DisabledAt:      entry.disabledAt,
+			DisableCause:    entry.reason,
 		}
 		entry.mu.RUnlock()
 		statuses = append(statuses, status)

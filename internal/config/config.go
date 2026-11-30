@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,10 @@ import (
 )
 
 type Duration time.Duration
+
+func (d Duration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
 
 func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode {
@@ -36,6 +41,10 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 func (d Duration) Duration() time.Duration { return time.Duration(d) }
 
 type Size int64
+
+func (s Size) MarshalYAML() (any, error) {
+	return int64(s), nil
+}
 
 func (s *Size) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode {
@@ -78,6 +87,7 @@ func (s *Size) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
+	SourcePath string         `yaml:"-"`
 	ProjectKey string         `yaml:"project_key"`
 	Server     ServerConfig   `yaml:"server"`
 	Admin      AdminConfig    `yaml:"admin"`
@@ -125,11 +135,13 @@ type UpstreamConfig struct {
 }
 
 type KeyConfig struct {
+	ID          int      `yaml:"id,omitempty"`
 	Key         string   `yaml:"key"`
 	UpstreamKey string   `yaml:"upstream_key"`
 	Proxy       string   `yaml:"proxy"`
 	Proxies     []string `yaml:"proxies"`
 	Strategy    string   `yaml:"strategy"`
+	Disabled    bool     `yaml:"disabled,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -144,7 +156,48 @@ func Load(path string) (Config, error) {
 	if err := cfg.SetDefaultsAndValidate(); err != nil {
 		return Config{}, err
 	}
+	cfg.SourcePath = path
 	return cfg, nil
+}
+
+func (c Config) Save(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("config path is empty")
+	}
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	info, statErr := os.Stat(path)
+	mode := os.FileMode(0o600)
+	if statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".openai-proxy-config-*")
+	if err != nil {
+		return fmt.Errorf("create temporary config: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(mode); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("set temporary config permissions: %w", err)
+	}
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("write temporary config: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync temporary config: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close temporary config: %w", err)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return fmt.Errorf("replace config: %w", err)
+	}
+	return nil
 }
 
 func (c *Config) SetDefaultsAndValidate() error {
@@ -256,10 +309,8 @@ func (c *Config) SetDefaultsAndValidate() error {
 	if len(c.Keys) == 0 {
 		return fmt.Errorf("keys must contain at least one configured key")
 	}
-	seenExplicit := make(map[string]struct{}, len(c.Keys))
 	for index := range c.Keys {
 		key := &c.Keys[index]
-		keyWasEmpty := strings.TrimSpace(key.Key) == ""
 		key.Key = strings.TrimSpace(key.Key)
 		key.UpstreamKey = strings.TrimSpace(key.UpstreamKey)
 		key.Proxy = strings.TrimSpace(key.Proxy)
@@ -269,12 +320,6 @@ func (c *Config) SetDefaultsAndValidate() error {
 		}
 		if key.Key == "" {
 			return fmt.Errorf("keys[%d].key cannot be empty", index)
-		}
-		if !keyWasEmpty {
-			if _, exists := seenExplicit[key.Key]; exists {
-				return fmt.Errorf("duplicate configured key %q", key.Key)
-			}
-			seenExplicit[key.Key] = struct{}{}
 		}
 		if key.UpstreamKey == "" {
 			key.UpstreamKey = key.Key
