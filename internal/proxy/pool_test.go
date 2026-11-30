@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"openai-proxy/internal/config"
 )
 
 func TestIsQuotaExhaustedRestoresBody(t *testing.T) {
@@ -37,5 +39,27 @@ func TestIsQuotaExhaustedDoesNotDisableRateLimit(t *testing.T) {
 func TestMaskSecret(t *testing.T) {
 	if got := MaskSecret("sk-1234567890"); got != "sk-1...7890" {
 		t.Fatalf("masked secret = %q", got)
+	}
+}
+
+func TestWeightedSelectionHonorsWeights(t *testing.T) {
+	p := &Pool{
+		selection: "weighted",
+		entries: []*poolEntry{
+			{key: config.KeyConfig{Weight: 1}},
+			{key: config.KeyConfig{Weight: 3}},
+		},
+	}
+	counts := make([]int, len(p.entries))
+	for range 400 {
+		selected := p.orderedActiveEntries()[0]
+		for index, entry := range p.entries {
+			if entry == selected {
+				counts[index]++
+			}
+		}
+	}
+	if counts[0] != 100 || counts[1] != 300 {
+		t.Fatalf("weighted counts = %v", counts)
 	}
 }

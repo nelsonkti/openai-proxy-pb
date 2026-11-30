@@ -6,7 +6,7 @@
 - 支持 `/v1/images/generations`（图片生成）
 - 支持 `/v1/models`
 - 支持 `http://`、`https://`、`socks5://`、`socks5h://` 出站代理，并兼容常见拼写 `socket5h://`
-- 每个客户端 Key 可独立绑定代理，并支持固定、轮询和故障切换策略
+- 使用一个固定的客户端访问秘钥，并支持多个上游 OpenAI Key 按轮询或权重分配
 - 每个 Key 复用独立 HTTP Transport/连接池，带连接超时、响应头超时、请求超时、重试退避和 `Retry-After`
 - 可选管理页面可新增、编辑、删除、启用/禁用 Key，配置即时生效并持久化（默认关闭）
 
@@ -17,7 +17,7 @@ go mod tidy
 go run ./cmd -config config.yaml
 ```
 
-默认上游为 `https://api.openai.com`。将 `config.example.yaml` 复制为 `config.yaml`，按需修改 `project_key`、`server`、`logging` 和 `keys` 配置。`project_key` 是调用本代理服务时使用的项目 Key，不需要放在 `keys` 中。`logging.path` 填写日志目录，程序会自动生成 `openai-proxy.log`，同时输出到 stderr。
+默认上游为 `https://api.openai.com`。将 `config.example.yaml` 复制为 `config.yaml`，按需修改 `project_key`、`key_strategy`、`server`、`logging` 和 `keys` 配置。`project_key` 是客户端调用本代理服务时唯一使用的固定秘钥，不需要放在 `keys` 中。`logging.path` 填写日志目录，程序会自动生成 `openai-proxy.log`，同时输出到 stderr。
 
 `logging.max_files` 表示日志总文件数，包含当前日志文件；单个日志文件默认超过 100MB 后自动压缩轮转。例如 `max_files: 7` 最多保留当前文件和 6 个历史文件。
 
@@ -41,7 +41,7 @@ curl http://127.0.0.1:8080/v1/images/generations \\
   -d '{"model":"gpt-image-1","prompt":"一只戴墨镜的猫"}'
 ```
 
-如果未配置 `base_url`，默认使用 `https://api.openai.com`。`project_key` 是客户端调用代理时使用的 Key；`keys[].upstream_key` 是转发给 OpenAI 的 Key。如果省略 `upstream_key`，则默认使用该配置项的 Key（旧配置兼容）转发给上游。单个 `keys` 配置时可以省略 `keys[].key`，程序会自动使用 `project_key` 绑定该配置；客户端不需要额外传上游 Key。
+如果未配置 `base_url`，默认使用 `https://api.openai.com`。客户端始终使用顶层 `project_key` 访问代理；`keys[].upstream_key` 是转发给 OpenAI 的 Key，客户端不需要也不能选择上游 Key。`key_strategy: round_robin` 表示平均轮询，`key_strategy: weighted` 表示按每条线路的 `weight` 比例分配。
 
 ## 代理策略
 
@@ -51,7 +51,7 @@ curl http://127.0.0.1:8080/v1/images/generations \\
 - `proxy` 是单代理兼容写法；配置多个代理时使用 `proxies`，二者不能同时配置。
 - `proxy` 和 `proxies` 都未配置时默认直连，不设置任何出站代理。
 - 为避免普通 POST 被重复提交，`failover` 只会对 GET/HEAD/OPTIONS、配置了 `Idempotency-Key` 的请求，或显式允许非幂等重试的请求切换代理；流式请求不跨代理重试。
-- 单条 `keys` 配置时可以省略 `keys[].key`，直接使用顶层 `project_key`；配置多条线路时，需为每条线路填写不同的 `keys[].key`，请求使用对应 Key 选择线路。
+- 所有 `keys` 条目共用顶层 `project_key`；不要为不同上游 Key 配置不同客户端 Key。
 
 示例：
 
@@ -77,7 +77,7 @@ keys:
 
 ## Key 池和管理页面
 
-同一个 `project_key` 下可以配置多个不填写 `key` 的 `keys` 条目。请求会在这些上游 Key 之间轮询；当上游明确返回额度耗尽（例如 `insufficient_quota`、`billing_hard_limit` 或额度耗尽提示）时，该 Key 会在当前进程内自动禁用，并继续尝试下一个 Key。管理页面支持新增、编辑、删除、启用/禁用 Key，并可配置代理和策略；操作会立即重建运行时路由，并原子写回启动时使用的 YAML 配置文件：
+项目只使用一个固定的 `project_key` 作为客户端访问秘钥。请求会在多个启用的上游 Key 之间按 `key_strategy` 轮询或按权重分配；当上游明确返回额度耗尽（例如 `insufficient_quota`、`billing_hard_limit` 或额度耗尽提示）时，该 Key 会自动禁用，并继续尝试下一个 Key。管理页面支持新增、编辑、删除、启用/禁用上游 Key，并可配置权重、代理和策略；操作会立即重建运行时路由，并原子写回启动时使用的 YAML 配置文件：
 
 ```yaml
 admin:

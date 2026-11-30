@@ -74,24 +74,11 @@ func ensureKeyIDs(cfg *config.Config) error {
 }
 
 func buildRoutes(cfg config.Config) (map[string]*keyRoute, []*proxy.Pool, error) {
-	groups := make(map[string][]config.KeyConfig, len(cfg.Keys))
-	for _, key := range cfg.Keys {
-		groups[key.Key] = append(groups[key.Key], key)
+	pool, err := proxy.NewPool(cfg.Keys, cfg.Upstream, 1, cfg.KeyStrategy)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create upstream key pool: %w", err)
 	}
-	routes := make(map[string]*keyRoute, len(groups)+1)
-	pools := make([]*proxy.Pool, 0, len(groups))
-	for clientKey, keys := range groups {
-		pool, err := proxy.NewPool(keys, cfg.Upstream, 1)
-		if err != nil {
-			return nil, nil, fmt.Errorf("create client pool for key %s: %w", proxy.MaskSecret(clientKey), err)
-		}
-		routes[clientKey] = &keyRoute{pool: pool}
-		pools = append(pools, pool)
-	}
-	if cfg.ProjectKey != "" && len(cfg.Keys) == 1 {
-		routes[cfg.ProjectKey] = routes[cfg.Keys[0].Key]
-	}
-	return routes, pools, nil
+	return map[string]*keyRoute{cfg.ProjectKey: {pool: pool}}, []*proxy.Pool{pool}, nil
 }
 
 func (s *Server) configSnapshot() config.Config {

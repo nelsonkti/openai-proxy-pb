@@ -41,9 +41,9 @@ func TestSetDefaultsAndValidate(t *testing.T) {
 
 func TestSetDefaultsAndValidateProxyStrategies(t *testing.T) {
 	cfg := Config{Keys: []KeyConfig{
-		{Key: "direct"},
-		{Key: "round-robin", Strategy: "ROUND_ROBIN", Proxies: []string{"http://127.0.0.1:7890", ""}},
-		{Key: "failover", Strategy: "failover", Proxies: []string{"socks5h://127.0.0.1:1080"}},
+		{Key: "client"},
+		{Key: "client", Strategy: "ROUND_ROBIN", Proxies: []string{"http://127.0.0.1:7890", ""}},
+		{Key: "client", Strategy: "failover", Proxies: []string{"socks5h://127.0.0.1:1080"}},
 	}}
 	if err := cfg.SetDefaultsAndValidate(); err != nil {
 		t.Fatal(err)
@@ -123,5 +123,12 @@ func TestSaveAndLoadManagedKey(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSetDefaultsAndValidateRejectsMultipleClientKeys(t *testing.T) {
+	cfg := Config{ProjectKey: "client", Keys: []KeyConfig{{Key: "other", UpstreamKey: "upstream"}}}
+	if err := cfg.SetDefaultsAndValidate(); err == nil {
+		t.Fatal("expected mismatched client key validation error")
 	}
 }

@@ -208,7 +208,7 @@ func TestAdminKeyCRUD(t *testing.T) {
 	}
 	cookie := loginRecorder.Result().Cookies()[0]
 
-	create := httptest.NewRequest(http.MethodPost, "/admin/api/keys", strings.NewReader(`{"client_key":"client-two","upstream_key":"upstream-two","strategy":"round_robin","proxies":["http://127.0.0.1:7890"]}`))
+	create := httptest.NewRequest(http.MethodPost, "/admin/api/keys", strings.NewReader(`{"upstream_key":"upstream-two","strategy":"round_robin","proxies":["http://127.0.0.1:7890"],"weight":3}`))
 	create.Header.Set("Content-Type", "application/json")
 	create.AddCookie(cookie)
 	createRecorder := httptest.NewRecorder()
@@ -221,11 +221,11 @@ func TestAdminKeyCRUD(t *testing.T) {
 	status.AddCookie(cookie)
 	statusRecorder := httptest.NewRecorder()
 	service.ServeHTTP(statusRecorder, status)
-	if statusRecorder.Code != http.StatusOK || !strings.Contains(statusRecorder.Body.String(), "clie...-two") {
+	if statusRecorder.Code != http.StatusOK || !strings.Contains(statusRecorder.Body.String(), "upst...-two") {
 		t.Fatalf("status = %d, body = %s", statusRecorder.Code, statusRecorder.Body.String())
 	}
 
-	update := httptest.NewRequest(http.MethodPut, "/admin/api/keys/2", strings.NewReader(`{"client_key":"client-two-updated","upstream_key":"upstream-three","strategy":"fixed"}`))
+	update := httptest.NewRequest(http.MethodPut, "/admin/api/keys/2", strings.NewReader(`{"upstream_key":"upstream-three","strategy":"fixed","weight":2}`))
 	update.Header.Set("Content-Type", "application/json")
 	update.AddCookie(cookie)
 	updateRecorder := httptest.NewRecorder()

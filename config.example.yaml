@@ -16,17 +16,21 @@ logging:
 # 调用本代理服务时使用的项目 Key。
 project_key: "client-demo"
 
-# 每个客户端 Key 都可以独立配置上游 Key、代理和代理策略。
+# project_key 是客户端调用本项目时唯一使用的固定秘钥。
+# key_strategy 控制多个上游 OpenAI Key 的选择方式：round_robin 或 weighted。
+# 每个上游 Key 都可以独立配置权重、代理和代理策略。
+# weight 仅在 key_strategy=weighted 时生效，默认是 1。
 # 支持 http://、https://、socks5://、socks5h://、socket5h://。
 # strategy 可选 fixed、round_robin、failover，省略时默认为 fixed。
 # proxy 是单代理兼容写法；配置多个代理时使用 proxies。
 # proxy 未配置时默认直连上游，不使用代理。
-# 只有一个 keys 配置时可省略 key，程序会自动使用 project_key 绑定它。
-# upstream_key 可省略，省略时使用绑定的 key 作为上游 OpenAI Key。
+# keys[].key 已废弃，所有上游 Key 都使用顶层 project_key 作为客户端访问秘钥。
+key_strategy: round_robin
 keys:
   - upstream_key: sk-your-openai-key
+    weight: 1
     strategy: fixed
     proxy: socks5h://user:password@127.0.0.1:1080
-  # 同一 project_key 下可继续添加多个上游 Key，额度耗尽会自动切换。
+  # 可继续添加多个上游 Key，额度耗尽会自动切换。
   # - upstream_key: sk-another-openai-key
   #   strategy: fixed

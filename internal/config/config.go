@@ -87,13 +87,14 @@ func (s *Size) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
-	SourcePath string         `yaml:"-"`
-	ProjectKey string         `yaml:"project_key"`
-	Server     ServerConfig   `yaml:"server"`
-	Admin      AdminConfig    `yaml:"admin"`
-	Logging    LoggingConfig  `yaml:"logging"`
-	Upstream   UpstreamConfig `yaml:"upstream"`
-	Keys       []KeyConfig    `yaml:"keys"`
+	SourcePath  string         `yaml:"-"`
+	ProjectKey  string         `yaml:"project_key"`
+	KeyStrategy string         `yaml:"key_strategy"`
+	Server      ServerConfig   `yaml:"server"`
+	Admin       AdminConfig    `yaml:"admin"`
+	Logging     LoggingConfig  `yaml:"logging"`
+	Upstream    UpstreamConfig `yaml:"upstream"`
+	Keys        []KeyConfig    `yaml:"keys"`
 }
 
 type ServerConfig struct {
@@ -141,6 +142,7 @@ type KeyConfig struct {
 	Proxy       string   `yaml:"proxy"`
 	Proxies     []string `yaml:"proxies"`
 	Strategy    string   `yaml:"strategy"`
+	Weight      int      `yaml:"weight,omitempty"`
 	Disabled    bool     `yaml:"disabled,omitempty"`
 }
 
@@ -202,6 +204,22 @@ func (c Config) Save(path string) error {
 
 func (c *Config) SetDefaultsAndValidate() error {
 	c.ProjectKey = strings.TrimSpace(c.ProjectKey)
+	if c.ProjectKey == "" {
+		for _, key := range c.Keys {
+			if strings.TrimSpace(key.Key) != "" {
+				c.ProjectKey = strings.TrimSpace(key.Key)
+				break
+			}
+		}
+	}
+	if c.KeyStrategy == "" {
+		c.KeyStrategy = "round_robin"
+	}
+	switch c.KeyStrategy {
+	case "round_robin", "weighted":
+	default:
+		return fmt.Errorf("key_strategy must be round_robin or weighted")
+	}
 	if c.Server.Host == "" {
 		c.Server.Host = "0.0.0.0"
 	}
@@ -309,23 +327,31 @@ func (c *Config) SetDefaultsAndValidate() error {
 	if len(c.Keys) == 0 {
 		return fmt.Errorf("keys must contain at least one configured key")
 	}
+	if c.ProjectKey == "" {
+		return fmt.Errorf("project_key is required when keys do not define a key")
+	}
 	for index := range c.Keys {
 		key := &c.Keys[index]
-		key.Key = strings.TrimSpace(key.Key)
+		configuredClientKey := strings.TrimSpace(key.Key)
+		key.Key = configuredClientKey
 		key.UpstreamKey = strings.TrimSpace(key.UpstreamKey)
 		key.Proxy = strings.TrimSpace(key.Proxy)
 		key.Strategy = strings.ToLower(strings.TrimSpace(key.Strategy))
-		if key.Key == "" && c.ProjectKey != "" {
-			key.Key = c.ProjectKey
+		if configuredClientKey != "" && configuredClientKey != c.ProjectKey {
+			return fmt.Errorf("keys[%d].key must match project_key; one client key is supported", index)
 		}
-		if key.Key == "" {
-			return fmt.Errorf("keys[%d].key cannot be empty", index)
-		}
+		key.Key = c.ProjectKey
 		if key.UpstreamKey == "" {
 			key.UpstreamKey = key.Key
 		}
 		if key.Strategy == "" {
 			key.Strategy = "fixed"
+		}
+		if key.Weight == 0 {
+			key.Weight = 1
+		}
+		if key.Weight < 1 {
+			return fmt.Errorf("keys[%d].weight must be at least 1", index)
 		}
 		switch key.Strategy {
 		case "fixed", "round_robin", "failover":

@@ -20,35 +20,42 @@ import (
 var ErrNoActiveKeys = errors.New("no active upstream keys")
 
 type Pool struct {
-	entries []*poolEntry
-	next    atomic.Uint64
+	entries     []*poolEntry
+	selection   string
+	next        atomic.Uint64
+	selectionMu sync.Mutex
 }
 
 type poolEntry struct {
-	id         int
-	key        config.KeyConfig
-	client     *Client
-	mu         sync.RWMutex
-	disabled   bool
-	disabledAt time.Time
-	reason     string
+	id            int
+	key           config.KeyConfig
+	client        *Client
+	mu            sync.RWMutex
+	disabled      bool
+	disabledAt    time.Time
+	reason        string
+	currentWeight int
 }
 
 type KeyStatus struct {
 	ID              int       `json:"id"`
-	ClientKey       string    `json:"client_key"`
 	UpstreamKey     string    `json:"upstream_key"`
 	ProxyConfigured bool      `json:"proxy_configured"`
 	ProxyCount      int       `json:"proxy_count,omitempty"`
 	Strategy        string    `json:"strategy"`
+	Weight          int       `json:"weight"`
 	Enabled         bool      `json:"enabled"`
 	DisabledAt      time.Time `json:"disabled_at,omitempty"`
 	DisableCause    string    `json:"disable_cause,omitempty"`
 }
 
-func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset int) (*Pool, error) {
+func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset int, selectionStrategies ...string) (*Pool, error) {
 	if len(keys) == 0 {
 		return nil, ErrNoActiveKeys
+	}
+	selection := "round_robin"
+	if len(selectionStrategies) > 0 && selectionStrategies[0] != "" {
+		selection = selectionStrategies[0]
 	}
 	entries := make([]*poolEntry, 0, len(keys))
 	for index, key := range keys {
@@ -68,7 +75,7 @@ func NewPool(keys []config.KeyConfig, settings config.UpstreamConfig, idOffset i
 		}
 		entries = append(entries, entry)
 	}
-	return &Pool{entries: entries}, nil
+	return &Pool{entries: entries, selection: selection}, nil
 }
 
 func (p *Pool) Forward(ctx context.Context, method, requestPath string, headers http.Header, body []byte) (*http.Response, error) {
@@ -99,13 +106,11 @@ func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, 
 }
 
 func (p *Pool) forward(ctx context.Context, method, requestPath string, headers http.Header, body []byte, allowRetry bool) (*http.Response, error) {
-	entries := p.activeEntries()
+	entries := p.orderedActiveEntries()
 	if len(entries) == 0 {
 		return nil, ErrNoActiveKeys
 	}
-	start := int(p.next.Add(1)-1) % len(entries)
-	for offset := range entries {
-		entry := entries[(start+offset)%len(entries)]
+	for offset, entry := range entries {
 		var response *http.Response
 		var err error
 		if allowRetry {
@@ -128,6 +133,44 @@ func (p *Pool) forward(ctx context.Context, method, requestPath string, headers 
 		}
 	}
 	return nil, ErrNoActiveKeys
+}
+
+func (p *Pool) orderedActiveEntries() []*poolEntry {
+	active := p.activeEntries()
+	if len(active) < 2 {
+		return active
+	}
+	if p.selection != "weighted" {
+		start := int(p.next.Add(1)-1) % len(active)
+		ordered := make([]*poolEntry, 0, len(active))
+		ordered = append(ordered, active[start:]...)
+		ordered = append(ordered, active[:start]...)
+		return ordered
+	}
+	p.selectionMu.Lock()
+	totalWeight := 0
+	selected := active[0]
+	for _, entry := range active {
+		weight := entry.key.Weight
+		if weight < 1 {
+			weight = 1
+		}
+		entry.currentWeight += weight
+		totalWeight += weight
+		if entry.currentWeight > selected.currentWeight {
+			selected = entry
+		}
+	}
+	selected.currentWeight -= totalWeight
+	p.selectionMu.Unlock()
+	ordered := make([]*poolEntry, 0, len(active))
+	ordered = append(ordered, selected)
+	for _, entry := range active {
+		if entry != selected {
+			ordered = append(ordered, entry)
+		}
+	}
+	return ordered
 }
 
 func (p *Pool) activeEntries() []*poolEntry {
@@ -185,11 +228,11 @@ func (p *Pool) Statuses() []KeyStatus {
 		entry.mu.RLock()
 		status := KeyStatus{
 			ID:              entry.id,
-			ClientKey:       MaskSecret(entry.key.Key),
 			UpstreamKey:     MaskSecret(entry.key.UpstreamKey),
 			ProxyConfigured: entry.key.Proxy != "" || len(entry.key.Proxies) > 0,
 			ProxyCount:      len(entry.key.Proxies),
 			Strategy:        entry.key.Strategy,
+			Weight:          entry.key.Weight,
 			Enabled:         !entry.disabled,
 			DisabledAt:      entry.disabledAt,
 			DisableCause:    entry.reason,
