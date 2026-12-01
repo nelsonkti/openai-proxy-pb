@@ -49,11 +49,15 @@ func TestFetchOfficialCostsAggregatesMonthlyBuckets(t *testing.T) {
 }
 
 func TestUsageSyncKeepsPreviousOfficialCostOnFailure(t *testing.T) {
-	tracker := newUsageTracker("")
+	tracker, err := newUsageTracker("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.db.Close()
 	tracker.setOfficialCost(4.5, map[string]float64{"key_a": 4.5}, time.Date(2026, 11, 30, 1, 2, 3, 0, time.UTC), nil)
 	tracker.setOfficialCost(0, nil, time.Time{}, context.Canceled)
 
-	snapshot := tracker.snapshot()
+	snapshot := mustUsage(t, tracker)
 	if snapshot.OfficialCostUSD != 4.5 || snapshot.OfficialCostByKey["key_a"] != 4.5 {
 		t.Fatalf("official cost was overwritten: %#v", snapshot)
 	}
@@ -98,8 +102,8 @@ func TestAdminUsageSync(t *testing.T) {
 	if syncRecorder.Code != http.StatusOK {
 		t.Fatalf("sync status = %d, body = %s", syncRecorder.Code, syncRecorder.Body.String())
 	}
-	if service.usage.snapshot().OfficialCostUSD != 2.5 {
-		t.Fatalf("snapshot = %#v", service.usage.snapshot())
+	if snapshot := mustUsage(t, service.usage); snapshot.OfficialCostUSD != 2.5 {
+		t.Fatalf("snapshot = %#v", snapshot)
 	}
 }
 

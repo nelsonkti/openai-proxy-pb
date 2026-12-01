@@ -1,4 +1,7 @@
 config.yaml
+*.usage.json
+*.usage.db
+*.usage.db-*
 .DS_Store
 bin/
 openai-proxy

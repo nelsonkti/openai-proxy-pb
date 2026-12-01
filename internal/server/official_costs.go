@@ -47,15 +47,16 @@ func (s *Server) syncOfficialCosts(ctx context.Context) error {
 	if err != nil {
 		return s.setOfficialCostError(err)
 	}
-	s.usage.setOfficialCost(total, byKey, syncedAt, nil)
-	return nil
+	return s.usage.setOfficialCost(total, byKey, syncedAt, nil)
 }
 
 func (s *Server) setOfficialCostError(err error) error {
 	if err == nil {
 		return nil
 	}
-	s.usage.setOfficialCost(0, nil, time.Time{}, err)
+	if dbErr := s.usage.setOfficialCost(0, nil, time.Time{}, err); dbErr != nil {
+		s.logger.Error("save official cost error failed", "error", dbErr)
+	}
 	return err
 }
 

@@ -48,10 +48,18 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	usage := newUsageTracker(cfg.SourcePath)
-	usage.setResetDays(cfg.Keys)
+	usage, err := newUsageTracker(cfg.SourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("open usage database: %w", err)
+	}
+	if err := usage.setResetDays(cfg.Keys); err != nil {
+		usage.db.Close()
+		return nil, err
+	}
 	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore(), usage: usage}, nil
 }
+
+func (s *Server) Close() error { return s.usage.db.Close() }
 
 func ensureKeyIDs(cfg *config.Config) error {
 	seen := make(map[int]struct{}, len(cfg.Keys))
@@ -129,8 +137,7 @@ func (s *Server) commitConfigLocked(cfg config.Config) error {
 	s.routes = routes
 	s.pools = pools
 	s.configMu.Unlock()
-	s.usage.setResetDays(cfg.Keys)
-	return nil
+	return s.usage.setResetDays(cfg.Keys)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -210,6 +217,9 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	var response *http.Response
 	var upstreamKeyID int
 	if stream {
+		if request.Method == http.MethodPost && strings.TrimSuffix(request.URL.Path, "/") == "/v1/chat/completions" {
+			body = requestStreamUsage(body)
+		}
 		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
 	} else {
 		response, upstreamKeyID, err = route.pool.ForwardWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
@@ -233,21 +243,30 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer response.Body.Close()
-	if upstreamKeyID != 0 {
-		s.usage.recordRequest(upstreamKeyID)
-		response.Body = &usageTrackingBody{ReadCloser: response.Body, keyID: upstreamKeyID, tracker: s.usage}
-	}
 	if response.StatusCode >= 400 {
 		details := responseErrorDetails(response)
 		s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: response.StatusCode, Message: details})
 	}
 	copyResponseHeaders(writer.Header(), response.Header)
 	writer.WriteHeader(response.StatusCode)
-	if stream {
-		flushResponse(writer, response.Body)
+	var reader io.Reader = response.Body
+	eventStream := isEventStream(response.Header.Get("Content-Type"))
+	if upstreamKeyID != 0 {
+		capture := &usageCapture{stream: eventStream || stream && !strings.Contains(response.Header.Get("Content-Type"), "application/json")}
+		if response.StatusCode < 400 {
+			reader = io.TeeReader(reader, capture)
+		}
+		defer func() {
+			if err := s.usage.record(upstreamKeyID, capture.usage); err != nil {
+				s.logger.Error("record usage failed", "key_id", upstreamKeyID, "request_id", requestID, "error", err)
+			}
+		}()
+	}
+	if stream || eventStream {
+		flushResponse(writer, reader)
 		return
 	}
-	if _, err := io.Copy(writer, response.Body); err != nil {
+	if _, err := io.Copy(writer, reader); err != nil {
 		if request.Context().Err() != nil {
 			s.logger.Warn("client disconnected while copying response", "request_id", requestID, "error", request.Context().Err())
 		} else {

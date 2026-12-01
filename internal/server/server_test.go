@@ -48,7 +48,21 @@ func newTestServerWithConfig(t *testing.T, upstreamServer *httptest.Server, cfg 
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return service
+}
+
+func mustUsage(t *testing.T, tracker *usageTracker) usageSnapshot {
+	t.Helper()
+	snapshot, err := tracker.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
 }
 
 func TestServeHTTPForwardsBodyAndAuth(t *testing.T) {
@@ -445,7 +459,7 @@ func TestUsageStatsTrackUpstreamResponseAndReset(t *testing.T) {
 		t.Fatalf("proxy status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
 
-	status := service.usage.snapshot()
+	status := mustUsage(t, service.usage)
 	if status.Total.Requests != 1 || status.Total.PromptTokens != 11 || status.Total.CompletionTokens != 7 || status.Total.TotalTokens != 18 {
 		t.Fatalf("usage total = %+v", status.Total)
 	}
@@ -453,8 +467,10 @@ func TestUsageStatsTrackUpstreamResponseAndReset(t *testing.T) {
 		t.Fatalf("usage key = %+v", got)
 	}
 
-	service.usage.reset()
-	status = service.usage.snapshot()
+	if err := service.usage.resetKeys(nil); err != nil {
+		t.Fatal(err)
+	}
+	status = mustUsage(t, service.usage)
 	if status.Total != (usageTotals{}) || len(status.Keys) != 0 {
 		t.Fatalf("usage after reset = %+v", status)
 	}
@@ -554,7 +570,7 @@ func TestServeHTTPTracksStreamingUsage(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	usage := service.usage.snapshot()
+	usage := mustUsage(t, service.usage)
 	if usage.Total.PromptTokens != 13 || usage.Total.CompletionTokens != 5 || usage.Total.TotalTokens != 18 {
 		t.Fatalf("stream usage = %+v", usage.Total)
 	}
@@ -594,8 +610,9 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 	if usage.Code != http.StatusOK || !strings.Contains(usage.Body.String(), `"reset_day":5`) || !strings.Contains(usage.Body.String(), `"reset_day":20`) {
 		t.Fatalf("usage status/body = %d/%s", usage.Code, usage.Body.String())
 	}
-	service.usage.recordRequest(1)
-	service.usage.recordTokens(1, 3, 2, 5)
+	if err := service.usage.record(1, tokenUsage{3, 2, 5}); err != nil {
+		t.Fatal(err)
+	}
 	reset := httptest.NewRecorder()
 	resetRequest := httptest.NewRequest(http.MethodPost, "/admin/api/usage/reset", strings.NewReader(`{"key_ids":[1,999]}`))
 	resetRequest.AddCookie(cookie)
@@ -603,8 +620,8 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 	if reset.Code != http.StatusOK || !strings.Contains(reset.Body.String(), `"reset_ids":[1]`) || !strings.Contains(reset.Body.String(), `"missing_ids":[999]`) {
 		t.Fatalf("reset status/body = %d/%s", reset.Code, reset.Body.String())
 	}
-	if service.usage.snapshot().Keys["1"] != (usageTotals{}) {
-		t.Fatalf("key 1 was not reset: %#v", service.usage.snapshot())
+	if snapshot := mustUsage(t, service.usage); snapshot.Keys["1"] != (usageTotals{}) {
+		t.Fatalf("key 1 was not reset: %#v", snapshot)
 	}
 }
 

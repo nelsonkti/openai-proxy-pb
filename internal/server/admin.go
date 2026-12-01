@@ -191,11 +191,6 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 			}
 		}
 		ids := uniqueKeyIDs(payload.KeyIDs)
-		if len(ids) == 0 {
-			s.usage.resetKeys(nil)
-			writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "reset_ids": []int{}, "missing_ids": []int{}, "usage": s.usage.snapshot()})
-			break
-		}
 		cfg := s.configSnapshot()
 		known := make(map[int]struct{}, len(cfg.Keys))
 		for _, key := range cfg.Keys {
@@ -210,14 +205,21 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 				missingIDs = append(missingIDs, id)
 			}
 		}
-		s.usage.resetKeys(resetIDs)
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "reset_ids": resetIDs, "missing_ids": missingIDs, "usage": s.usage.snapshot()})
+		targetIDs := resetIDs
+		if len(ids) == 0 {
+			targetIDs = nil
+		}
+		if err := s.usage.resetKeys(targetIDs); err != nil {
+			s.usageDBError(writer, err)
+			return
+		}
+		s.writeWithUsage(writer, map[string]any{"ok": true, "reset_ids": resetIDs, "missing_ids": missingIDs})
 	case relative == "/api/usage/sync" && request.Method == http.MethodPost:
 		if err := s.syncOfficialCosts(request.Context()); err != nil {
 			writeAPIError(writer, http.StatusBadGateway, "upstream_error", err.Error(), nil)
 			return
 		}
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "usage": s.usage.snapshot()})
+		s.writeWithUsage(writer, map[string]any{"ok": true})
 	case relative == "/api/keys" && request.Method == http.MethodPost:
 		s.handleAdminKeyCreate(writer, request)
 	case relative == "/api/settings" && request.Method == http.MethodPut:
@@ -302,14 +304,12 @@ func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
 	for _, pool := range pools {
 		statuses = append(statuses, pool.Statuses()...)
 	}
-	usage := s.usage.snapshot()
-	writeJSON(writer, http.StatusOK, map[string]any{
+	s.writeWithUsage(writer, map[string]any{
 		"client_key":   proxy.MaskSecret(cfg.ProjectKey),
 		"key_strategy": cfg.KeyStrategy,
 		"test_model":   cfg.Admin.TestModel,
 		"keys":         statuses,
 		"error_count":  len(s.errors.list()),
-		"usage":        usage,
 	})
 }
 
@@ -322,13 +322,27 @@ func (s *Server) writeAdminUsage(writer http.ResponseWriter) {
 	for _, pool := range pools {
 		statuses = append(statuses, pool.Statuses()...)
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{
+	s.writeWithUsage(writer, map[string]any{
 		"timezone": "Asia/Shanghai",
 		"keys":     statuses,
-		"usage":    s.usage.snapshot(),
 		"currency": "USD",
 		"config":   len(cfg.Keys),
 	})
+}
+
+func (s *Server) writeWithUsage(writer http.ResponseWriter, data map[string]any) {
+	usage, err := s.usage.snapshot()
+	if err != nil {
+		s.usageDBError(writer, err)
+		return
+	}
+	data["usage"] = usage
+	writeJSON(writer, http.StatusOK, data)
+}
+
+func (s *Server) usageDBError(writer http.ResponseWriter, err error) {
+	s.logger.Error("usage database failed", "error", err)
+	writeAPIError(writer, http.StatusInternalServerError, "internal_server_error", "Unable to access local usage database", nil)
 }
 
 type adminKeyPayload struct {

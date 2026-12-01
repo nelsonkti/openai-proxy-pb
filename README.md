@@ -27,6 +27,10 @@ go run ./cmd -config config.yaml
 
 ## 调用
 
+用量保存在配置文件旁的 SQLite 数据库（默认 `config.yaml.usage.db`）。第一次启动新版服务会自动导入同路径的 `.usage.json` 旧统计，保留原文件。配置文件所在目录须可写；容器部署时应持久挂载整个目录。
+
+收到上游响应的请求在转发结束时按 Key 记一次，请求数与上游报告的 Token 在同一事务中累加；不保存提示词、回复或图片。流式聊天默认补充 `stream_options.include_usage: true`，显式设为 `false` 则保留客户端选择。如果上游没有返回 `usage`（如模型列表、错误响应或流在用量事件前中断），只记请求，不估算 Token。旧记录中未采集的 Token 无法从请求次数还原。
+
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \\
   -H 'Authorization: Bearer client-demo' \\

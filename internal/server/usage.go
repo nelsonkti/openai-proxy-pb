@@ -1,15 +1,16 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
 	"openai-proxy/internal/config"
 )
 
@@ -27,419 +28,291 @@ type usagePeriodInfo struct {
 	ManualResetAt time.Time `json:"manual_reset_at,omitempty"`
 }
 
-type usageKeyState struct {
-	PeriodStart   time.Time
-	Totals        usageTotals
-	ManualResetAt time.Time
-}
-
-type persistedUsageKeyState struct {
-	PeriodStart   time.Time   `json:"period_start"`
-	Totals        usageTotals `json:"totals"`
-	ManualResetAt time.Time   `json:"manual_reset_at,omitempty"`
+type officialUsageCost struct {
+	OfficialCostUSD      float64            `json:"official_cost_usd"`
+	OfficialCostByKey    map[string]float64 `json:"official_cost_by_key,omitempty"`
+	OfficialCostSyncedAt time.Time          `json:"official_cost_synced_at,omitempty"`
+	OfficialCostError    string             `json:"official_cost_error,omitempty"`
 }
 
 type usageSnapshot struct {
-	Period               string                     `json:"period"`
-	Total                usageTotals                `json:"total"`
-	Keys                 map[string]usageTotals     `json:"keys"`
-	KeyPeriods           map[string]usagePeriodInfo `json:"key_periods,omitempty"`
-	OfficialCostUSD      float64                    `json:"official_cost_usd"`
-	OfficialCostByKey    map[string]float64         `json:"official_cost_by_key,omitempty"`
-	OfficialCostSyncedAt time.Time                  `json:"official_cost_synced_at,omitempty"`
-	OfficialCostError    string                     `json:"official_cost_error,omitempty"`
+	Period     string                     `json:"period"`
+	Total      usageTotals                `json:"total"`
+	Keys       map[string]usageTotals     `json:"keys"`
+	KeyPeriods map[string]usagePeriodInfo `json:"key_periods,omitempty"`
+	officialUsageCost
 }
 
 type usageTracker struct {
-	mu                   sync.RWMutex
-	path                 string
-	period               string
-	total                usageTotals
-	keys                 map[int]usageKeyState
-	resetDays            map[int]int
-	configuredKeys       map[int]struct{}
-	officialCostUSD      float64
-	officialCostByKey    map[string]float64
-	officialCostSyncedAt time.Time
-	officialCostError    string
-	lastSaved            time.Time
+	db        *sql.DB
+	mu        sync.RWMutex
+	resetDays map[int]int
 }
 
-func newUsageTracker(configPath string) *usageTracker {
-	tracker := &usageTracker{path: configPath + ".usage.json", period: usagePeriod(), keys: make(map[int]usageKeyState), resetDays: make(map[int]int), configuredKeys: make(map[int]struct{}), officialCostByKey: make(map[string]float64)}
-	if strings.TrimSpace(configPath) == "" {
-		tracker.path = ""
-		return tracker
-	}
-	data, err := os.ReadFile(tracker.path)
-	if err != nil {
-		return tracker
-	}
-	var snapshot struct {
-		Period               string                            `json:"period"`
-		Total                usageTotals                       `json:"total"`
-		Keys                 map[string]usageTotals            `json:"keys"`
-		KeyPeriods           map[string]persistedUsageKeyState `json:"key_period_states"`
-		OfficialCostUSD      float64                           `json:"official_cost_usd"`
-		OfficialCostByKey    map[string]float64                `json:"official_cost_by_key"`
-		OfficialCostSyncedAt time.Time                         `json:"official_cost_synced_at"`
-		OfficialCostError    string                            `json:"official_cost_error"`
-	}
-	if json.Unmarshal(data, &snapshot) != nil {
-		return tracker
-	}
-	tracker.period = snapshot.Period
-	if tracker.period == "" {
-		tracker.period = usagePeriod()
-	}
-	tracker.total = snapshot.Total
-	tracker.officialCostUSD = snapshot.OfficialCostUSD
-	tracker.officialCostByKey = snapshot.OfficialCostByKey
-	if tracker.officialCostByKey == nil {
-		tracker.officialCostByKey = make(map[string]float64)
-	}
-	tracker.officialCostSyncedAt = snapshot.OfficialCostSyncedAt
-	tracker.officialCostError = snapshot.OfficialCostError
-	for rawID, state := range snapshot.KeyPeriods {
-		var id int
-		if _, err := fmt.Sscanf(rawID, "%d", &id); err == nil && id > 0 {
-			tracker.keys[id] = usageKeyState{PeriodStart: state.PeriodStart, Totals: state.Totals, ManualResetAt: state.ManualResetAt}
+func newUsageTracker(configPath string) (*usageTracker, error) {
+	path := ":memory:"
+	if configPath != "" {
+		path = configPath + ".usage.db"
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
 		}
 	}
-	// Migrate the previous natural-month file format into the new per-key format.
-	if len(tracker.keys) == 0 {
-		for rawID, totals := range snapshot.Keys {
-			var id int
-			if _, err := fmt.Sscanf(rawID, "%d", &id); err == nil && id > 0 {
-				tracker.keys[id] = usageKeyState{PeriodStart: usagePeriodStart(nowInBeijing(), 1), Totals: totals}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	tracker := &usageTracker{db: db}
+	if err := tracker.initialize(configPath); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return tracker, nil
+}
+
+func (tracker *usageTracker) initialize(configPath string) error {
+	if _, err := tracker.db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;`); err != nil {
+		return err
+	}
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS key_usage (
+		key_id INTEGER PRIMARY KEY, period_start INTEGER NOT NULL, manual_reset INTEGER NOT NULL DEFAULT 0,
+		requests INTEGER NOT NULL DEFAULT 0, prompt INTEGER NOT NULL DEFAULT 0,
+		completion INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE IF NOT EXISTS official_cost (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`); err != nil {
+		return err
+	}
+	var initialized int
+	if err := tx.QueryRow(`SELECT count(*) FROM official_cost`).Scan(&initialized); err != nil {
+		return err
+	}
+	if initialized == 0 {
+		var cost officialUsageCost
+		if configPath != "" {
+			cost, err = importLegacyUsage(tx, configPath+".usage.json")
+			if err != nil {
+				return fmt.Errorf("import legacy usage: %w", err)
+			}
+		}
+		if err := writeOfficialCost(tx, cost); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func importLegacyUsage(tx *sql.Tx, path string) (officialUsageCost, error) {
+	var legacy struct {
+		usageSnapshot
+		States map[string]struct {
+			PeriodStart   time.Time   `json:"period_start"`
+			ManualResetAt time.Time   `json:"manual_reset_at"`
+			Totals        usageTotals `json:"totals"`
+		} `json:"key_period_states"`
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return officialUsageCost{}, nil
+	}
+	if err != nil {
+		return officialUsageCost{}, err
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return officialUsageCost{}, err
+	}
+	insert := func(rawID string, start, reset time.Time, totals usageTotals) error {
+		id, err := strconv.Atoi(rawID)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("invalid legacy key ID %q", rawID)
+		}
+		var manual int64
+		if !reset.IsZero() {
+			manual = reset.UnixNano()
+		}
+		_, err = tx.Exec(`INSERT INTO key_usage (key_id,period_start,manual_reset,requests,prompt,completion,total) VALUES(?,?,?,?,?,?,?)`, id, start.Unix(), manual, totals.Requests, totals.PromptTokens, totals.CompletionTokens, totals.TotalTokens)
+		return err
+	}
+	if len(legacy.States) > 0 {
+		for id, state := range legacy.States {
+			if err := insert(id, state.PeriodStart, state.ManualResetAt, state.Totals); err != nil {
+				return officialUsageCost{}, err
+			}
+		}
+	} else if len(legacy.Keys) > 0 {
+		start, err := time.ParseInLocation("2006-01", legacy.Period, beijingLocation)
+		if err != nil {
+			return officialUsageCost{}, err
+		}
+		for id, totals := range legacy.Keys {
+			if err := insert(id, start, time.Time{}, totals); err != nil {
+				return officialUsageCost{}, err
 			}
 		}
 	}
-	return tracker
+	return legacy.officialUsageCost, nil
 }
 
-func usagePeriod() string { return usagePeriodAt(nowInBeijing()) }
-
-func (t *usageTracker) setResetDays(keys []config.KeyConfig) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.configuredKeys = make(map[int]struct{}, len(keys))
-	for _, key := range keys {
-		if key.ID > 0 {
-			id := key.ID
-			t.configuredKeys[id] = struct{}{}
-			t.resetDays[id] = usageResetDay(key.UsageResetDay)
-			if _, exists := t.keys[id]; !exists {
-				t.keys[id] = usageKeyState{PeriodStart: usagePeriodStart(nowInBeijing(), t.resetDays[id])}
-			}
-		}
-	}
-	t.ensurePeriodsLocked()
-}
-
-func (t *usageTracker) resetDayLocked(keyID int) int {
-	if day, ok := t.resetDays[keyID]; ok {
-		return usageResetDay(day)
-	}
-	return 1
-}
-
-func (t *usageTracker) ensurePeriodsLocked() {
-	now := nowInBeijing()
-	for id, state := range t.keys {
-		start := usagePeriodStart(now, t.resetDayLocked(id))
-		if state.PeriodStart.IsZero() || !state.PeriodStart.Equal(start) {
-			state.PeriodStart = start
-			state.Totals = usageTotals{}
-			state.ManualResetAt = time.Time{}
-			t.keys[id] = state
-		}
-	}
-	t.period = usagePeriod()
-	t.recalculateTotalLocked()
-}
-
-func (t *usageTracker) recalculateTotalLocked() {
-	t.total = usageTotals{}
-	for id, state := range t.keys {
-		if len(t.configuredKeys) > 0 {
-			if _, ok := t.configuredKeys[id]; !ok {
-				continue
-			}
-		}
-		t.total.Requests += state.Totals.Requests
-		t.total.PromptTokens += state.Totals.PromptTokens
-		t.total.CompletionTokens += state.Totals.CompletionTokens
-		t.total.TotalTokens += state.Totals.TotalTokens
-	}
-}
-
-func (t *usageTracker) ensurePeriodLocked() {
-	t.ensurePeriodsLocked()
-}
-
-func (t *usageTracker) recordRequest(keyID int) {
-	if t == nil || keyID == 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.ensurePeriodLocked()
-	state := t.keys[keyID]
-	if state.PeriodStart.IsZero() {
-		state.PeriodStart = usagePeriodStart(nowInBeijing(), t.resetDayLocked(keyID))
-	}
-	state.Totals.Requests++
-	t.keys[keyID] = state
-	t.recalculateTotalLocked()
-	t.maybePersistLocked()
-}
-
-func (t *usageTracker) recordTokens(keyID int, prompt, completion, total int64) {
-	if t == nil || keyID == 0 || (prompt == 0 && completion == 0 && total == 0) {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.ensurePeriodLocked()
-	state := t.keys[keyID]
-	if state.PeriodStart.IsZero() {
-		state.PeriodStart = usagePeriodStart(nowInBeijing(), t.resetDayLocked(keyID))
-	}
-	state.Totals.PromptTokens += prompt
-	state.Totals.CompletionTokens += completion
-	state.Totals.TotalTokens += total
-	t.keys[keyID] = state
-	t.recalculateTotalLocked()
-	t.maybePersistLocked()
-}
-
-func (t *usageTracker) snapshot() usageSnapshot {
-	if t == nil {
-		return usageSnapshot{Period: usagePeriod(), Keys: map[string]usageTotals{}, KeyPeriods: map[string]usagePeriodInfo{}}
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.ensurePeriodLocked()
-	keys := make(map[string]usageTotals, len(t.keys))
-	periods := make(map[string]usagePeriodInfo, len(t.keys))
-	now := nowInBeijing()
-	for id, state := range t.keys {
-		rawID := fmt.Sprintf("%d", id)
-		if state.Totals != (usageTotals{}) {
-			keys[rawID] = state.Totals
-		}
-		day := t.resetDayLocked(id)
-		periods[rawID] = usagePeriodInfo{ResetDay: day, PeriodStart: state.PeriodStart, NextResetAt: nextUsageResetAt(now, day), ManualResetAt: state.ManualResetAt}
-	}
-	officialByKey := make(map[string]float64, len(t.officialCostByKey))
-	for keyID, amount := range t.officialCostByKey {
-		officialByKey[keyID] = amount
-	}
-	return usageSnapshot{Period: t.period, Total: t.total, Keys: keys, KeyPeriods: periods, OfficialCostUSD: t.officialCostUSD, OfficialCostByKey: officialByKey, OfficialCostSyncedAt: t.officialCostSyncedAt, OfficialCostError: t.officialCostError}
-}
-
-func (t *usageTracker) resetKey(keyID int) bool {
-	if t == nil || keyID <= 0 {
-		return false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, exists := t.keys[keyID]; !exists {
-		t.keys[keyID] = usageKeyState{}
-	}
-	state := t.keys[keyID]
-	state.PeriodStart = usagePeriodStart(nowInBeijing(), t.resetDayLocked(keyID))
-	state.Totals = usageTotals{}
-	state.ManualResetAt = nowInBeijing()
-	t.keys[keyID] = state
-	t.recalculateTotalLocked()
-	t.persistLocked()
-	return true
-}
-
-func (t *usageTracker) resetKeys(keyIDs []int) {
-	if t == nil {
-		return
-	}
-	if len(keyIDs) == 0 {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		now := nowInBeijing()
-		for id, state := range t.keys {
-			state.PeriodStart = usagePeriodStart(now, t.resetDayLocked(id))
-			state.Totals = usageTotals{}
-			state.ManualResetAt = now
-			t.keys[id] = state
-		}
-		t.recalculateTotalLocked()
-		t.persistLocked()
-		return
-	}
-	for _, id := range keyIDs {
-		t.resetKey(id)
-	}
-}
-
-func (t *usageTracker) reset() { t.resetKeys(nil) }
-
-func (t *usageTracker) setOfficialCost(total float64, byKey map[string]float64, syncedAt time.Time, syncErr error) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.ensurePeriodLocked()
-	if syncErr == nil {
-		t.officialCostUSD = total
-		t.officialCostByKey = byKey
-		if t.officialCostByKey == nil {
-			t.officialCostByKey = make(map[string]float64)
-		}
-		t.officialCostSyncedAt = syncedAt
-		t.officialCostError = ""
-	} else {
-		t.officialCostError = syncErr.Error()
-	}
-	t.persistLocked()
-}
-
-func (t *usageTracker) maybePersistLocked() {
-	if t.path != "" && time.Since(t.lastSaved) >= 5*time.Second {
-		t.persistLocked()
-	}
-}
-
-func (t *usageTracker) persistLocked() {
-	if t.path == "" {
-		return
-	}
-	keys := make(map[string]usageTotals, len(t.keys))
-	states := make(map[string]persistedUsageKeyState, len(t.keys))
-	for id, state := range t.keys {
-		rawID := fmt.Sprintf("%d", id)
-		keys[rawID] = state.Totals
-		states[rawID] = persistedUsageKeyState{PeriodStart: state.PeriodStart, Totals: state.Totals, ManualResetAt: state.ManualResetAt}
-	}
-	data, err := json.MarshalIndent(struct {
-		Period               string                            `json:"period"`
-		Total                usageTotals                       `json:"total"`
-		Keys                 map[string]usageTotals            `json:"keys"`
-		KeyPeriods           map[string]persistedUsageKeyState `json:"key_period_states"`
-		OfficialCostUSD      float64                           `json:"official_cost_usd"`
-		OfficialCostByKey    map[string]float64                `json:"official_cost_by_key,omitempty"`
-		OfficialCostSyncedAt time.Time                         `json:"official_cost_synced_at,omitempty"`
-		OfficialCostError    string                            `json:"official_cost_error,omitempty"`
-	}{t.period, t.total, keys, states, t.officialCostUSD, t.officialCostByKey, t.officialCostSyncedAt, t.officialCostError}, "", "  ")
-	if err != nil {
-		return
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(t.path), ".openai-proxy-usage-*")
-	if err != nil {
-		return
-	}
-	temporaryName := temporary.Name()
-	defer os.Remove(temporaryName)
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return
-	}
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return
-	}
-	if err := temporary.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(temporaryName, t.path); err == nil {
-		t.lastSaved = time.Now()
-	}
-}
-
-type tokenUsage struct {
-	PromptTokens     int64
-	CompletionTokens int64
-	TotalTokens      int64
-}
-
-func parseTokenUsage(data []byte) (tokenUsage, bool) {
-	var payload struct {
-		Usage struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-			TotalTokens      int64 `json:"total_tokens"`
-			InputTokens      int64 `json:"input_tokens"`
-			OutputTokens     int64 `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if json.Unmarshal(data, &payload) == nil {
-		usage := tokenUsage{PromptTokens: payload.Usage.PromptTokens, CompletionTokens: payload.Usage.CompletionTokens, TotalTokens: payload.Usage.TotalTokens}
-		if usage.PromptTokens == 0 {
-			usage.PromptTokens = payload.Usage.InputTokens
-		}
-		if usage.CompletionTokens == 0 {
-			usage.CompletionTokens = payload.Usage.OutputTokens
-		}
-		if usage.TotalTokens == 0 {
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-		}
-		if usage.TotalTokens > 0 || usage.PromptTokens > 0 || usage.CompletionTokens > 0 {
-			return usage, true
-		}
-	}
-	if !strings.Contains(string(data), "data:") && !strings.Contains(string(data), "\n") {
-		return tokenUsage{}, false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "data:"))
-		if line == "" || line == "[DONE]" {
-			continue
-		}
-		if usage, ok := parseTokenUsage([]byte(line)); ok {
-			return usage, true
-		}
-	}
-	return tokenUsage{}, false
-}
-
-type usageTrackingBody struct {
-	io.ReadCloser
-	keyID   int
-	tracker *usageTracker
-	buffer  []byte
-	done    bool
-}
-
-func (b *usageTrackingBody) Read(data []byte) (int, error) {
-	count, err := b.ReadCloser.Read(data)
-	if count > 0 && len(b.buffer) < 2<<20 {
-		remaining := (2 << 20) - len(b.buffer)
-		if count < remaining {
-			remaining = count
-		}
-		b.buffer = append(b.buffer, data[:remaining]...)
-	}
-	if err != nil {
-		b.finish()
-	}
-	return count, err
-}
-
-func (b *usageTrackingBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.finish()
+func ensureKeyPeriod(tx *sql.Tx, id int, start time.Time) error {
+	_, err := tx.Exec(`INSERT INTO key_usage(key_id,period_start) VALUES(?,?) ON CONFLICT(key_id) DO UPDATE SET
+		period_start=excluded.period_start, manual_reset=0, requests=0, prompt=0, completion=0, total=0
+		WHERE period_start<>excluded.period_start`, id, start.Unix())
 	return err
 }
 
-func (b *usageTrackingBody) finish() {
-	if b.done {
-		return
+func (tracker *usageTracker) setResetDays(keys []config.KeyConfig) error {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return err
 	}
-	b.done = true
-	if usage, ok := parseTokenUsage(b.buffer); ok {
-		b.tracker.recordTokens(b.keyID, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
+	defer tx.Rollback()
+	days := make(map[int]int, len(keys))
+	now := nowInBeijing()
+	for _, key := range keys {
+		days[key.ID] = usageResetDay(key.UsageResetDay)
+		if err := ensureKeyPeriod(tx, key.ID, usagePeriodStart(now, days[key.ID])); err != nil {
+			return err
+		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	tracker.resetDays = days
+	return nil
+}
+
+func (tracker *usageTracker) record(keyID int, usage tokenUsage) error {
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := ensureKeyPeriod(tx, keyID, usagePeriodStart(nowInBeijing(), tracker.resetDays[keyID])); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE key_usage SET requests=requests+1,prompt=prompt+?,completion=completion+?,total=total+? WHERE key_id=?`, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, keyID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (tracker *usageTracker) snapshot() (usageSnapshot, error) {
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return usageSnapshot{}, err
+	}
+	defer tx.Rollback()
+	now := nowInBeijing()
+	result := usageSnapshot{Period: usagePeriodAt(now), Keys: make(map[string]usageTotals), KeyPeriods: make(map[string]usagePeriodInfo)}
+	result.officialUsageCost, err = readOfficialCost(tx)
+	if err != nil {
+		return usageSnapshot{}, err
+	}
+	rows, err := tx.Query(`SELECT key_id,period_start,manual_reset,requests,prompt,completion,total FROM key_usage`)
+	if err != nil {
+		return usageSnapshot{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		var start, manual int64
+		var totals usageTotals
+		if err := rows.Scan(&id, &start, &manual, &totals.Requests, &totals.PromptTokens, &totals.CompletionTokens, &totals.TotalTokens); err != nil {
+			return usageSnapshot{}, err
+		}
+		day, configured := tracker.resetDays[id]
+		if !configured {
+			continue
+		}
+		period := usagePeriodInfo{ResetDay: day, PeriodStart: usagePeriodStart(now, day), NextResetAt: nextUsageResetAt(now, day)}
+		key := strconv.Itoa(id)
+		if start == period.PeriodStart.Unix() {
+			if manual != 0 {
+				period.ManualResetAt = time.Unix(0, manual).In(beijingLocation)
+			}
+			if totals != (usageTotals{}) {
+				result.Keys[key] = totals
+			}
+			result.Total.Requests += totals.Requests
+			result.Total.PromptTokens += totals.PromptTokens
+			result.Total.CompletionTokens += totals.CompletionTokens
+			result.Total.TotalTokens += totals.TotalTokens
+		}
+		result.KeyPeriods[key] = period
+	}
+	return result, rows.Err()
+}
+
+func (tracker *usageTracker) resetKeys(ids []int) error {
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ids == nil {
+		for id := range tracker.resetDays {
+			ids = append(ids, id)
+		}
+	}
+	now := nowInBeijing()
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE key_usage SET period_start=?,manual_reset=?,requests=0,prompt=0,completion=0,total=0 WHERE key_id=?`, usagePeriodStart(now, tracker.resetDays[id]).Unix(), now.UnixNano(), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func readOfficialCost(tx *sql.Tx) (officialUsageCost, error) {
+	var cost officialUsageCost
+	var data []byte
+	if err := tx.QueryRow(`SELECT data FROM official_cost WHERE id=1`).Scan(&data); err != nil {
+		return cost, err
+	}
+	err := json.Unmarshal(data, &cost)
+	return cost, err
+}
+
+func writeOfficialCost(tx *sql.Tx, cost officialUsageCost) error {
+	data, err := json.Marshal(cost)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT OR REPLACE INTO official_cost(id,data) VALUES(1,?)`, string(data))
+	return err
+}
+
+func (tracker *usageTracker) setOfficialCost(total float64, byKey map[string]float64, syncedAt time.Time, syncErr error) error {
+	tx, err := tracker.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cost := officialUsageCost{OfficialCostUSD: total, OfficialCostByKey: byKey, OfficialCostSyncedAt: syncedAt}
+	if syncErr != nil {
+		cost, err = readOfficialCost(tx)
+		if err != nil {
+			return err
+		}
+		cost.OfficialCostError = syncErr.Error()
+	}
+	if err := writeOfficialCost(tx, cost); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
