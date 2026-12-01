@@ -93,6 +93,6 @@ keys:
   - upstream_key: sk-second-key
 ```
 
-打开 `http://127.0.0.1:8080/admin` 后，先使用 `admin.api_key` 登录，页面会通过 HttpOnly 会话 Cookie 访问管理接口。页面只展示脱敏后的 Key 状态和最近 200 条错误，并可在每个 Key 行输入模型名称（例如 `gpt-4o-mini`）调用 `GET /v1/models/{model}` 测试该 Key；该测试不会创建聊天请求。管理接口仍兼容 `X-Admin-Key` 或 `Authorization: Bearer ...`，管理页面默认关闭，建议仅在内网或 HTTPS 后使用。配置文件中的每条 Key 会自动获得稳定 `id`，不要手工复用已有 ID。
+打开 `http://127.0.0.1:8080/admin` 后，先使用 `admin.api_key` 登录，页面会通过 HttpOnly 会话 Cookie 访问管理接口。页面只展示脱敏后的 Key 状态和最近 200 条错误；编辑已保存的 Key 时，可以点击“一键获取模型”，从该 Key 对应的上游 `GET /v1/models` 拉取模型列表，再通过搜索、多选、全选或清空选择配置模型能力，也可以补充 `gpt-4o-*` 等自定义规则。新增 Key 需要先保存，之后再获取模型。每个 Key 仍可输入模型名称（例如 `gpt-4o-mini`）调用 `GET /v1/models/{model}` 测试，该测试不会创建聊天请求。管理接口仍兼容 `X-Admin-Key` 或 `Authorization: Bearer ...`，管理页面默认关闭，建议仅在内网或 HTTPS 后使用。配置文件中的每条 Key 会自动获得稳定 `id`，不要手工复用已有 ID。
 
 管理页面的“用量统计”是独立页面，提供本地代理统计、每个 Key 的 Token 明细、按 Key 手动/批量清零和可选的 OpenAI 官方美元费用同步。每个 Key 可在秘钥编辑页配置 `usage_reset_day`（1-28），系统在北京时间每月对应日期 00:00 自动开始新周期；不配置时默认为每月 1 日。每个 Key 还可以配置 `models` 模型能力列表，例如 `models: [gpt-image-1]` 只接收图片模型请求，`models: [gpt-4o, gpt-4o-mini]` 只接收指定文本模型；以 `*` 结尾支持前缀匹配，留空表示通用 Key。请求会先按模型能力筛选 Key，再在匹配集合内按原有 `round_robin` 或 `weighted` 策略分配；如果没有匹配的专用 Key，则回退到通用 Key。将组织管理员 API Key 放在服务端环境变量 `OPENAI_ADMIN_API_KEY`，不要写入 YAML 或前端；点击“同步官网费用”会读取当前自然月组织级 Costs 数据。每个上游 Key 的“OpenAI 官方 Key ID”不是 `sk-...` 秘钥字符串，而是官方账单返回的 `api_key_id`，用于费用匹配。官网费用按 OpenAI 自然月口径展示，本地清零不会删除官网账单。可选地使用 `OPENAI_COSTS_API_URL` 指向兼容的 Costs API 地址。同步失败不会覆盖上一次成功的官网费用，也不会影响本地 Token 统计。

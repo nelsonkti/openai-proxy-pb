@@ -208,6 +208,50 @@ func TestAdminLoginSessionAndKeyModelTest(t *testing.T) {
 	}
 }
 
+func TestAdminKeyModelsListsSortedUniqueModels(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v1/models" {
+			t.Fatalf("upstream path = %q", request.URL.Path)
+		}
+		if got := request.Header.Get("Authorization"); got != "Bearer upstream" {
+			t.Fatalf("upstream authorization = %q", got)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"object":"list","data":[{"id":"gpt-z","owned_by":"openai"},{"id":"gpt-a"},{"id":"gpt-z","owned_by":"duplicate"},{"id":""}]}`))
+	}))
+	defer upstreamServer.Close()
+	service := newTestServerWithConfig(t, upstreamServer, config.Config{
+		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Keys:     []config.KeyConfig{{ID: 7, Key: "client", UpstreamKey: "upstream"}},
+	})
+
+	unauthorized := httptest.NewRecorder()
+	service.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/admin/api/keys/7/models", nil))
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d", unauthorized.Code)
+	}
+
+	login := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
+	loginRequest.Header.Set("Content-Type", "application/json")
+	service.ServeHTTP(login, loginRequest)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status = %d, body = %s", login.Code, login.Body.String())
+	}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/admin/api/keys/7/models", nil)
+	request.AddCookie(login.Result().Cookies()[0])
+	service.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("models status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if got, want := strings.TrimSpace(recorder.Body.String()), `{"models":[{"id":"gpt-a","owned_by":""},{"id":"gpt-z","owned_by":"openai"}],"ok":true}`; got != want {
+		t.Fatalf("models body = %s, want %s", got, want)
+	}
+}
+
 func TestAdminKeyCRUD(t *testing.T) {
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")

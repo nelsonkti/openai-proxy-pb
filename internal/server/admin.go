@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -212,6 +213,8 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.handleAdminKeyBatchAction(writer, request)
 	case relative == "/api/keys/batch/test" && request.Method == http.MethodPost:
 		s.handleAdminKeyBatchTest(writer, request)
+	case strings.HasPrefix(relative, "/api/keys/") && strings.HasSuffix(relative, "/models") && request.Method == http.MethodGet:
+		s.handleAdminKeyModels(writer, strings.TrimSuffix(strings.TrimPrefix(relative, "/api/keys/"), "/models"), request)
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodPut:
 		s.handleAdminKeyUpdate(writer, strings.TrimPrefix(relative, "/api/keys/"), request)
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodDelete:
@@ -630,6 +633,76 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 		return
 	}
 	writeJSON(writer, http.StatusOK, result)
+}
+
+func (s *Server) handleAdminKeyModels(writer http.ResponseWriter, value string, request *http.Request) {
+	id, err := strconv.Atoi(strings.Trim(value, "/"))
+	if err != nil {
+		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid key ID", nil)
+		return
+	}
+
+	s.configMu.RLock()
+	pools := append([]*proxy.Pool(nil), s.pools...)
+	s.configMu.RUnlock()
+	for _, pool := range pools {
+		response, found, fetchErr := pool.Models(request.Context(), id)
+		if !found {
+			continue
+		}
+		if fetchErr != nil {
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", fetchErr.Error(), nil)
+			return
+		}
+		if response == nil {
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", "Upstream returned an empty response", nil)
+			return
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		if readErr != nil {
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", "Failed to read upstream model list", nil)
+			return
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			message := s.sanitizeMessage(strings.TrimSpace(string(body)))
+			if len(message) > 1000 {
+				message = message[:1000]
+			}
+			if message == "" {
+				message = fmt.Sprintf("Upstream returned HTTP %d", response.StatusCode)
+			}
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", message, map[string]any{"upstream_status": response.StatusCode})
+			return
+		}
+		var payload struct {
+			Data []struct {
+				ID      string `json:"id"`
+				OwnedBy string `json:"owned_by,omitempty"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			writeAPIError(writer, http.StatusBadGateway, "upstream_error", "Invalid model list returned by upstream", nil)
+			return
+		}
+		models := make([]map[string]string, 0, len(payload.Data))
+		seen := make(map[string]struct{}, len(payload.Data))
+		for _, model := range payload.Data {
+			modelID := strings.TrimSpace(model.ID)
+			if modelID == "" {
+				continue
+			}
+			if _, exists := seen[modelID]; exists {
+				continue
+			}
+			seen[modelID] = struct{}{}
+			models = append(models, map[string]string{"id": modelID, "owned_by": strings.TrimSpace(model.OwnedBy)})
+		}
+		sort.Slice(models, func(left, right int) bool { return models[left]["id"] < models[right]["id"] })
+		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "models": models})
+		return
+	}
+	writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
 }
 
 func (s *Server) testAdminKey(ctx context.Context, id int, model string) (map[string]any, bool, error) {

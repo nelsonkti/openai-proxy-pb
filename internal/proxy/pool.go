@@ -139,6 +139,20 @@ func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, 
 	return nil, false, nil
 }
 
+func (p *Pool) Models(ctx context.Context, id int) (*http.Response, bool, error) {
+	for _, entry := range p.entries {
+		if entry.id != id {
+			continue
+		}
+		response, err := entry.client.ForwardWithoutRetry(ctx, http.MethodGet, "/v1/models", nil, nil)
+		if err == nil && IsQuotaExhausted(response) {
+			p.Disable(entry.id, quotaReason(response))
+		}
+		return response, true, err
+	}
+	return nil, false, nil
+}
+
 func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte, model string, allowRetry bool) (*http.Response, int, error) {
 	entries, err := p.orderedActiveEntriesForModel(model)
 	if err != nil {
