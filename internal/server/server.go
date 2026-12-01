@@ -215,7 +215,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	stream := isStreaming(body)
-	model := requestModel(request.URL.Path, body)
+	model, tier := requestModelAndTier(request.URL.Path, body)
 	var response *http.Response
 	var upstreamKeyID int
 	if stream {
@@ -255,11 +255,12 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	eventStream := isEventStream(response.Header.Get("Content-Type"))
 	if upstreamKeyID != 0 {
 		capture := &usageCapture{stream: eventStream || stream && !strings.Contains(response.Header.Get("Content-Type"), "application/json")}
+		capture.billing = billingRequest{ID: requestID, RequestedModel: model, Model: model, Status: response.StatusCode, Tier: tier, DirectImage: strings.HasPrefix(request.URL.Path, "/v1/images/")}
 		if response.StatusCode < 400 {
 			reader = io.TeeReader(reader, capture)
 		}
 		defer func() {
-			if err := s.usage.record(upstreamKeyID, capture.usage); err != nil {
+			if err := s.usage.record(upstreamKeyID, capture.usage, capture.billing); err != nil {
 				s.logger.Error("record usage failed", "key_id", upstreamKeyID, "request_id", requestID, "error", err)
 			}
 		}()
@@ -277,20 +278,21 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 }
 
-func requestModel(path string, body []byte) string {
+func requestModelAndTier(path string, body []byte) (string, string) {
 	if strings.HasPrefix(path, "/v1/models/") {
 		model := strings.TrimPrefix(path, "/v1/models/")
 		if decoded, err := url.PathUnescape(model); err == nil {
-			return strings.TrimSpace(decoded)
+			return strings.TrimSpace(decoded), ""
 		}
 	}
 	var payload struct {
 		Model string `json:"model"`
+		Tier  string `json:"service_tier"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(payload.Model)
+	return strings.TrimSpace(payload.Model), strings.TrimSpace(payload.Tier)
 }
 
 func isUnsupportedDashboardPath(path string) bool {

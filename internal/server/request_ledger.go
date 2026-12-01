@@ -1,0 +1,86 @@
+package server
+
+import (
+	"database/sql"
+	"encoding/json"
+	"time"
+)
+
+type localEstimate struct {
+	NanoUSD int64 `json:"nano_usd"`
+	Priced  int64 `json:"priced_requests"`
+}
+
+func initRequestLedger(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('key_usage') WHERE name='estimated_nano_usd')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE key_usage ADD COLUMN estimated_nano_usd INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE key_usage ADD COLUMN priced_requests INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS request_ledger (
+		id INTEGER PRIMARY KEY, request_id TEXT NOT NULL, key_id INTEGER NOT NULL, completed_at INTEGER NOT NULL,
+		requested_model TEXT NOT NULL, model TEXT NOT NULL, service_tier TEXT NOT NULL, http_status INTEGER NOT NULL,
+		prompt INTEGER NOT NULL, completion INTEGER NOT NULL, total INTEGER NOT NULL, input_details TEXT NOT NULL,
+		rates_nano_usd_per_token TEXT, estimated_nano_usd INTEGER, pricing_status TEXT NOT NULL);
+		CREATE UNIQUE INDEX IF NOT EXISTS request_ledger_request_id ON request_ledger(request_id) WHERE request_id<>''`)
+	return err
+}
+
+func insertRequest(tx *sql.Tx, now time.Time, keyID int, usage tokenUsage, request billingRequest, quote priceQuote) error {
+	details, err := json.Marshal(request.Details)
+	if err != nil {
+		return err
+	}
+	var rates *string
+	if quote.rates != nil {
+		data, err := json.Marshal(quote.rates)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		rates = &text
+	}
+	_, err = tx.Exec(`INSERT INTO request_ledger(request_id,key_id,completed_at,requested_model,model,service_tier,http_status,prompt,completion,total,input_details,rates_nano_usd_per_token,estimated_nano_usd,pricing_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, request.ID, keyID, now.UnixMilli(), request.RequestedModel, request.Model, request.Tier, request.Status, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, string(details), rates, quote.amount, quote.reason)
+	return err
+}
+
+type ledgerEntry struct {
+	ID          int64  `json:"id"`
+	RequestID   string `json:"request_id"`
+	CompletedAt int64  `json:"completed_at_ms"`
+	KeyID       int    `json:"key_id"`
+	Model       string `json:"model"`
+	Status      int    `json:"http_status"`
+	tokenUsage
+	Cached  int64  `json:"cached_tokens"`
+	Amount  *int64 `json:"estimated_nano_usd"`
+	Pricing string `json:"pricing_status"`
+}
+
+func (tracker *usageTracker) recentRequests(before int64) ([]ledgerEntry, error) {
+	query := `SELECT id,request_id,completed_at,key_id,model,http_status,prompt,completion,total,json_extract(input_details,'$.cached_tokens'),estimated_nano_usd,pricing_status FROM request_ledger`
+	var args []any
+	if before > 0 {
+		query += ` WHERE id<?`
+		args = append(args, before)
+	}
+	rows, err := tracker.db.Query(query+` ORDER BY id DESC LIMIT 50`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := make([]ledgerEntry, 0)
+	for rows.Next() {
+		var entry ledgerEntry
+		if err := rows.Scan(&entry.ID, &entry.RequestID, &entry.CompletedAt, &entry.KeyID, &entry.Model, &entry.Status, &entry.PromptTokens, &entry.CompletionTokens, &entry.TotalTokens, &entry.Cached, &entry.Amount, &entry.Pricing); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}

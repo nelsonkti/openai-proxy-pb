@@ -178,6 +178,22 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminStatus(writer)
 	case relative == "/api/usage" && request.Method == http.MethodGet:
 		s.writeAdminUsage(writer)
+	case relative == "/api/usage/requests" && request.Method == http.MethodGet:
+		var before int64
+		if cursor := request.URL.Query().Get("before"); cursor != "" {
+			value, err := strconv.ParseInt(cursor, 10, 64)
+			if err != nil || value <= 0 {
+				writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "invalid request cursor", nil)
+				return
+			}
+			before = value
+		}
+		entries, err := s.usage.recentRequests(before)
+		if err != nil {
+			s.usageDBError(writer, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"requests": entries})
 	case relative == "/api/logs" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, s.errors.list())
 	case relative == "/api/usage/reset" && request.Method == http.MethodPost:

@@ -36,10 +36,12 @@ type officialUsageCost struct {
 }
 
 type usageSnapshot struct {
-	Period     string                     `json:"period"`
-	Total      usageTotals                `json:"total"`
-	Keys       map[string]usageTotals     `json:"keys"`
-	KeyPeriods map[string]usagePeriodInfo `json:"key_periods,omitempty"`
+	LocalEstimate  localEstimate              `json:"local_estimate"`
+	EstimatesByKey map[string]localEstimate   `json:"estimates_by_key,omitempty"`
+	Period         string                     `json:"period"`
+	Total          usageTotals                `json:"total"`
+	Keys           map[string]usageTotals     `json:"keys"`
+	KeyPeriods     map[string]usagePeriodInfo `json:"key_periods,omitempty"`
 	officialUsageCost
 }
 
@@ -91,6 +93,9 @@ func (tracker *usageTracker) initialize(configPath string) error {
 		return err
 	}
 	var initialized int
+	if err := initRequestLedger(tx); err != nil {
+		return err
+	}
 	if err := tx.QueryRow(`SELECT count(*) FROM official_cost`).Scan(&initialized); err != nil {
 		return err
 	}
@@ -162,7 +167,7 @@ func importLegacyUsage(tx *sql.Tx, path string) (officialUsageCost, error) {
 
 func ensureKeyPeriod(tx *sql.Tx, id int, start time.Time) error {
 	_, err := tx.Exec(`INSERT INTO key_usage(key_id,period_start) VALUES(?,?) ON CONFLICT(key_id) DO UPDATE SET
-		period_start=excluded.period_start, manual_reset=0, requests=0, prompt=0, completion=0, total=0
+		period_start=excluded.period_start, manual_reset=0, requests=0, prompt=0, completion=0, total=0, estimated_nano_usd=0, priced_requests=0
 		WHERE period_start<>excluded.period_start`, id, start.Unix())
 	return err
 }
@@ -190,7 +195,7 @@ func (tracker *usageTracker) setResetDays(keys []config.KeyConfig) error {
 	return nil
 }
 
-func (tracker *usageTracker) record(keyID int, usage tokenUsage) error {
+func (tracker *usageTracker) record(keyID int, usage tokenUsage, request billingRequest) error {
 	tracker.mu.RLock()
 	defer tracker.mu.RUnlock()
 	tx, err := tracker.db.Begin()
@@ -198,10 +203,15 @@ func (tracker *usageTracker) record(keyID int, usage tokenUsage) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := ensureKeyPeriod(tx, keyID, usagePeriodStart(nowInBeijing(), tracker.resetDays[keyID])); err != nil {
+	now := nowInBeijing()
+	if err := ensureKeyPeriod(tx, keyID, usagePeriodStart(now, tracker.resetDays[keyID])); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE key_usage SET requests=requests+1,prompt=prompt+?,completion=completion+?,total=total+? WHERE key_id=?`, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, keyID); err != nil {
+	quote := estimateTokens(request, usage)
+	if err := insertRequest(tx, now, keyID, usage, request, quote); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE key_usage SET requests=requests+1,prompt=prompt+?,completion=completion+?,total=total+?,estimated_nano_usd=estimated_nano_usd+COALESCE(?,0),priced_requests=priced_requests+? WHERE key_id=?`, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, quote.amount, quote.amount != nil, keyID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -221,7 +231,8 @@ func (tracker *usageTracker) snapshot() (usageSnapshot, error) {
 	if err != nil {
 		return usageSnapshot{}, err
 	}
-	rows, err := tx.Query(`SELECT key_id,period_start,manual_reset,requests,prompt,completion,total FROM key_usage`)
+	result.EstimatesByKey = make(map[string]localEstimate)
+	rows, err := tx.Query(`SELECT key_id,period_start,manual_reset,requests,prompt,completion,total,estimated_nano_usd,priced_requests FROM key_usage`)
 	if err != nil {
 		return usageSnapshot{}, err
 	}
@@ -230,7 +241,8 @@ func (tracker *usageTracker) snapshot() (usageSnapshot, error) {
 		var id int
 		var start, manual int64
 		var totals usageTotals
-		if err := rows.Scan(&id, &start, &manual, &totals.Requests, &totals.PromptTokens, &totals.CompletionTokens, &totals.TotalTokens); err != nil {
+		var estimate localEstimate
+		if err := rows.Scan(&id, &start, &manual, &totals.Requests, &totals.PromptTokens, &totals.CompletionTokens, &totals.TotalTokens, &estimate.NanoUSD, &estimate.Priced); err != nil {
 			return usageSnapshot{}, err
 		}
 		day, configured := tracker.resetDays[id]
@@ -240,6 +252,9 @@ func (tracker *usageTracker) snapshot() (usageSnapshot, error) {
 		period := usagePeriodInfo{ResetDay: day, PeriodStart: usagePeriodStart(now, day), NextResetAt: nextUsageResetAt(now, day)}
 		key := strconv.Itoa(id)
 		if start == period.PeriodStart.Unix() {
+			result.EstimatesByKey[key] = estimate
+			result.LocalEstimate.NanoUSD += estimate.NanoUSD
+			result.LocalEstimate.Priced += estimate.Priced
 			if manual != 0 {
 				period.ManualResetAt = time.Unix(0, manual).In(beijingLocation)
 			}
@@ -271,7 +286,7 @@ func (tracker *usageTracker) resetKeys(ids []int) error {
 	}
 	now := nowInBeijing()
 	for _, id := range ids {
-		if _, err := tx.Exec(`UPDATE key_usage SET period_start=?,manual_reset=?,requests=0,prompt=0,completion=0,total=0 WHERE key_id=?`, usagePeriodStart(now, tracker.resetDays[id]).Unix(), now.UnixNano(), id); err != nil {
+		if _, err := tx.Exec(`UPDATE key_usage SET period_start=?,manual_reset=?,requests=0,prompt=0,completion=0,total=0,estimated_nano_usd=0,priced_requests=0 WHERE key_id=?`, usagePeriodStart(now, tracker.resetDays[id]).Unix(), now.UnixNano(), id); err != nil {
 			return err
 		}
 	}

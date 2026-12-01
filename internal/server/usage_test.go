@@ -126,10 +126,11 @@ func TestUsageConcurrentMigrationAndRestart(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			tracker := []*usageTracker{first, second}[number%2]
-			if err := tracker.record(7, tokenUsage{2, 3, 5}); err != nil {
+			priced := billingRequest{ID: fmt.Sprintf("concurrent-%d", number), Model: "gpt-4o-mini", Status: 200, HasUsage: true, HasBreakdown: true}
+			if err := tracker.record(7, tokenUsage{2, 3, 5}, priced); err != nil {
 				t.Error(err)
 			}
-			if err := tracker.record(8, tokenUsage{1, 1, 2}); err != nil {
+			if err := tracker.record(8, tokenUsage{1, 1, 2}, billingRequest{}); err != nil {
 				t.Error(err)
 			}
 			snapshot, err := tracker.snapshot()
@@ -151,6 +152,9 @@ func TestUsageConcurrentMigrationAndRestart(t *testing.T) {
 	}
 	reopened := open()
 	snapshot := mustUsage(t, reopened)
+	if snapshot.LocalEstimate != (localEstimate{NanoUSD: count * 2100, Priced: count}) {
+		t.Fatalf("concurrent estimate after restart: %+v", snapshot.LocalEstimate)
+	}
 	if snapshot.Keys["7"] != (usageTotals{count + 1, count * 2, count * 3, count*5 + 9}) || snapshot.Keys["8"] != (usageTotals{count, count, count, count * 2}) || snapshot.OfficialCostUSD != 1.25 {
 		t.Fatalf("reopened usage: %+v", snapshot)
 	}

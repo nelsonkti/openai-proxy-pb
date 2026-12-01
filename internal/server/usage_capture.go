@@ -37,12 +37,13 @@ type usageCapture struct {
 	linePrefix int
 	envelope   usageEnvelope
 	usage      tokenUsage
+	billing    billingRequest
 }
 
 func (capture *usageCapture) Write(data []byte) (int, error) {
 	length := len(data)
 	if !capture.stream {
-		capture.envelope.feed(data, &capture.usage)
+		capture.envelope.feed(data, capture)
 		return length, nil
 	}
 	for len(data) > 0 {
@@ -56,9 +57,9 @@ func (capture *usageCapture) Write(data []byte) (int, error) {
 			line = line[1:]
 		}
 		if capture.linePrefix == len("data:") {
-			capture.envelope.feed(line, &capture.usage)
+			capture.envelope.feed(line, capture)
 			if ended {
-				capture.envelope.feed([]byte{'\n'}, &capture.usage)
+				capture.envelope.feed([]byte{'\n'}, capture)
 			}
 		} else if ended && capture.linePrefix == 0 {
 			capture.envelope = usageEnvelope{}
@@ -75,15 +76,17 @@ type usageEnvelope struct {
 	depth           int
 	response        bool
 	quoted, escaped bool
-	name            [8]byte
+	name            [12]byte
 	nameLen         int
 	nameComplete    bool
 	field           string
 	captureDepth    int
 	object          []byte
+	reading         string
+	value           []byte
 }
 
-func (env *usageEnvelope) feed(data []byte, result *tokenUsage) {
+func (env *usageEnvelope) feed(data []byte, capture *usageCapture) {
 	for _, ch := range data {
 		if env.captureDepth != 0 && env.object != nil {
 			if len(env.object) < 64<<10 {
@@ -93,6 +96,13 @@ func (env *usageEnvelope) feed(data []byte, result *tokenUsage) {
 			}
 		}
 		if env.quoted {
+			if env.reading != "" {
+				if len(env.value) < 256 {
+					env.value = append(env.value, ch)
+				} else {
+					env.reading = ""
+				}
+			}
 			switch {
 			case env.escaped:
 				env.escaped = false
@@ -100,6 +110,17 @@ func (env *usageEnvelope) feed(data []byte, result *tokenUsage) {
 				env.escaped = true
 				env.nameLen = len(env.name) + 1
 			case ch == '"':
+				if env.reading != "" {
+					var value string
+					if json.Unmarshal(env.value, &value) == nil && value != "" {
+						if env.reading == "model" {
+							capture.billing.Model = value
+						} else {
+							capture.billing.Tier = value
+						}
+					}
+					env.reading = ""
+				}
 				env.quoted = false
 				env.nameComplete = true
 			case env.nameLen < len(env.name):
@@ -120,11 +141,19 @@ func (env *usageEnvelope) feed(data []byte, result *tokenUsage) {
 					env.field = "usage"
 				case "response":
 					env.field = "response"
+				case "model":
+					env.field = "model"
+				case "service_tier":
+					env.field = "service_tier"
 				}
 			}
 			env.nameComplete = false
 			continue
 		case '"':
+			if env.field == "model" || env.field == "service_tier" {
+				env.reading = env.field
+				env.value = append(env.value[:0], '"')
+			}
 			env.quoted = true
 			env.nameLen = 0
 		case '{', '[':
@@ -138,25 +167,7 @@ func (env *usageEnvelope) feed(data []byte, result *tokenUsage) {
 			}
 		case '}', ']':
 			if env.captureDepth != 0 && env.depth == env.captureDepth {
-				var raw struct {
-					tokenUsage
-					Input  int64 `json:"input_tokens"`
-					Output int64 `json:"output_tokens"`
-				}
-				if json.Unmarshal(env.object, &raw) == nil {
-					if raw.PromptTokens == 0 {
-						raw.PromptTokens = raw.Input
-					}
-					if raw.CompletionTokens == 0 {
-						raw.CompletionTokens = raw.Output
-					}
-					if raw.TotalTokens == 0 {
-						raw.TotalTokens = raw.PromptTokens + raw.CompletionTokens
-					}
-					if raw.TotalTokens > 0 {
-						*result = raw.tokenUsage
-					}
-				}
+				capture.readUsage(env.object)
 				env.captureDepth = 0
 			}
 			if env.depth == 2 {

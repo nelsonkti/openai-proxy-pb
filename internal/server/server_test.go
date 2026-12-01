@@ -610,7 +610,7 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 	if usage.Code != http.StatusOK || !strings.Contains(usage.Body.String(), `"reset_day":5`) || !strings.Contains(usage.Body.String(), `"reset_day":20`) {
 		t.Fatalf("usage status/body = %d/%s", usage.Code, usage.Body.String())
 	}
-	if err := service.usage.record(1, tokenUsage{3, 2, 5}); err != nil {
+	if err := service.usage.record(1, tokenUsage{3, 2, 5}, billingRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	reset := httptest.NewRecorder()
