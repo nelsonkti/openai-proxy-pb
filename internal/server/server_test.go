@@ -402,7 +402,8 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	authorizedKeyRequest := httptest.NewRequest(http.MethodGet, "/admin", nil)
 	authorizedKeyRequest.AddCookie(cookie)
 	service.ServeHTTP(authorizedKeyPage, authorizedKeyRequest)
-	if authorizedKeyPage.Code != http.StatusOK || !strings.Contains(authorizedKeyPage.Body.String(), "秘钥池管理") || !strings.Contains(authorizedKeyPage.Body.String(), "drawerShade") {
+	keyPageBody := authorizedKeyPage.Body.String()
+	if authorizedKeyPage.Code != http.StatusOK || !strings.Contains(keyPageBody, "秘钥池管理") || !strings.Contains(keyPageBody, "drawerShade") || !strings.Contains(keyPageBody, ".drawerShade{position:fixed") || !strings.Contains(keyPageBody, ".drawer{position:relative") || !strings.Contains(keyPageBody, ".drawerShade.hidden{display:none!important}") {
 		t.Fatalf("authorized key page missing management UI: %d/%s", authorizedKeyPage.Code, authorizedKeyPage.Body.String())
 	}
 
