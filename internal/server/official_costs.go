@@ -15,6 +15,8 @@ import (
 
 const defaultOfficialCostsURL = "https://api.openai.com/v1/organization/costs"
 
+func officialCostsAdminKey() string { return strings.TrimSpace(os.Getenv("OPENAI_ADMIN_API_KEY")) }
+
 type officialCostResult struct {
 	Amount struct {
 		Value    float64 `json:"value"`
@@ -33,17 +35,24 @@ type officialCostsResponse struct {
 	NextPage string               `json:"next_page"`
 }
 
-func (s *Server) syncOfficialCosts(ctx context.Context) error {
-	apiKey := strings.TrimSpace(os.Getenv("OPENAI_ADMIN_API_KEY"))
+func (s *Server) syncOfficialCosts(ctx context.Context, automatic bool) error {
+	s.costSyncMu.Lock()
+	defer s.costSyncMu.Unlock()
+	apiKey := officialCostsAdminKey()
 	if apiKey == "" {
 		return s.setOfficialCostError(fmt.Errorf("OPENAI_ADMIN_API_KEY is not configured"))
 	}
+	now := nowInBeijing()
+	if automatic && usagePeriodAt(now) == usagePeriodAt(s.costLastAttempt) && now.Sub(s.costLastAttempt) < 15*time.Minute {
+		return nil
+	}
+	s.costLastAttempt = now
 	endpoint := strings.TrimSpace(os.Getenv("OPENAI_COSTS_API_URL"))
 	if endpoint == "" {
 		endpoint = defaultOfficialCostsURL
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	total, byKey, syncedAt, err := fetchOfficialCosts(ctx, client, endpoint, apiKey, nowInBeijing())
+	total, byKey, syncedAt, err := fetchOfficialCosts(ctx, client, endpoint, apiKey, now)
 	if err != nil {
 		return s.setOfficialCostError(err)
 	}
@@ -80,9 +89,9 @@ func fetchOfficialCosts(ctx context.Context, client *http.Client, endpoint, apiK
 
 	var total float64
 	byKey := make(map[string]float64)
-	nextURL := base.String()
-	for page := 0; page < 100 && nextURL != ""; page++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
+	seenPages := make(map[string]bool)
+	for page := 0; page < 100; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 		if err != nil {
 			return 0, nil, time.Time{}, fmt.Errorf("create OpenAI costs request: %w", err)
 		}
@@ -104,6 +113,9 @@ func fetchOfficialCosts(ctx context.Context, client *http.Client, endpoint, apiK
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return 0, nil, time.Time{}, fmt.Errorf("decode OpenAI costs response: %w", err)
 		}
+		if payload.Data == nil {
+			return 0, nil, time.Time{}, fmt.Errorf("OpenAI costs response is missing data")
+		}
 		for _, bucket := range payload.Data {
 			for _, result := range bucket.Results {
 				if result.Amount.Currency != "" && !strings.EqualFold(result.Amount.Currency, "usd") {
@@ -115,16 +127,17 @@ func fetchOfficialCosts(ctx context.Context, client *http.Client, endpoint, apiK
 				}
 			}
 		}
-		if !payload.HasMore || strings.TrimSpace(payload.NextPage) == "" {
-			break
+		if !payload.HasMore {
+			return total, byKey, beijingNow, nil
 		}
-		pageURL := base
-		pageQuery := pageURL.Query()
-		pageQuery.Set("page", payload.NextPage)
-		pageURL.RawQuery = pageQuery.Encode()
-		nextURL = pageURL.String()
+		if strings.TrimSpace(payload.NextPage) == "" || seenPages[payload.NextPage] {
+			return 0, nil, time.Time{}, fmt.Errorf("invalid OpenAI costs pagination cursor")
+		}
+		seenPages[payload.NextPage] = true
+		query.Set("page", payload.NextPage)
+		base.RawQuery = query.Encode()
 	}
-	return total, byKey, beijingNow, nil
+	return 0, nil, time.Time{}, fmt.Errorf("OpenAI costs pagination limit exceeded")
 }
 
 func compactErrorBody(body []byte) string {

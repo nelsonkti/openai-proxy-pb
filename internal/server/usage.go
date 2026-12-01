@@ -31,7 +31,7 @@ type usagePeriodInfo struct {
 type officialUsageCost struct {
 	OfficialCostUSD      float64            `json:"official_cost_usd"`
 	OfficialCostByKey    map[string]float64 `json:"official_cost_by_key,omitempty"`
-	OfficialCostSyncedAt time.Time          `json:"official_cost_synced_at,omitempty"`
+	OfficialCostSyncedAt time.Time          `json:"official_cost_synced_at,omitzero"`
 	OfficialCostError    string             `json:"official_cost_error,omitempty"`
 }
 

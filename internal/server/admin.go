@@ -215,7 +215,7 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		}
 		s.writeWithUsage(writer, map[string]any{"ok": true, "reset_ids": resetIDs, "missing_ids": missingIDs})
 	case relative == "/api/usage/sync" && request.Method == http.MethodPost:
-		if err := s.syncOfficialCosts(request.Context()); err != nil {
+		if err := s.syncOfficialCosts(request.Context(), request.URL.Query().Get("auto") == "1"); err != nil {
 			writeAPIError(writer, http.StatusBadGateway, "upstream_error", err.Error(), nil)
 			return
 		}
@@ -323,10 +323,11 @@ func (s *Server) writeAdminUsage(writer http.ResponseWriter) {
 		statuses = append(statuses, pool.Statuses()...)
 	}
 	s.writeWithUsage(writer, map[string]any{
-		"timezone": "Asia/Shanghai",
-		"keys":     statuses,
-		"currency": "USD",
-		"config":   len(cfg.Keys),
+		"timezone":                 "Asia/Shanghai",
+		"official_cost_configured": officialCostsAdminKey() != "",
+		"keys":                     statuses,
+		"currency":                 "USD",
+		"config":                   len(cfg.Keys),
 	})
 }
 

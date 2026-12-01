@@ -2,17 +2,81 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"openai-proxy/internal/config"
-	"time"
 )
+
+func TestAutomaticCostsSyncAndPagination(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if request.URL.Query().Get("page") == "" {
+			io.WriteString(writer, `{"data":[{"results":[{"amount":{"currency":"usd","value":0.0012},"api_key_id":"key_a"}]}],"has_more":true,"next_page":"second"}`)
+		} else {
+			io.WriteString(writer, `{"data":[{"results":[{"amount":{"currency":"usd","value":0.25},"api_key_id":null},{"amount":{"currency":"usd","value":0},"api_key_id":"key_b"}]}]}`)
+		}
+	}))
+	defer upstream.Close()
+	t.Setenv("OPENAI_COSTS_API_URL", upstream.URL)
+	t.Setenv("OPENAI_ADMIN_API_KEY", "test-billing-key")
+	service := newTestServerWithConfig(t, upstream, configForAdminUsageSync())
+	var wait sync.WaitGroup
+	for range 6 {
+		wait.Go(func() {
+			if err := service.syncOfficialCosts(context.Background(), true); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+	snapshot := mustUsage(t, service.usage)
+	zero, matched := snapshot.OfficialCostByKey["key_b"]
+	if requests.Load() != 2 || snapshot.OfficialCostUSD != 0.2512 || snapshot.OfficialCostByKey["key_a"] != 0.0012 || !matched || zero != 0 {
+		t.Fatalf("requests=%d, bill=%+v", requests.Load(), snapshot.officialUsageCost)
+	}
+	if err := service.syncOfficialCosts(context.Background(), false); err != nil || requests.Load() != 4 {
+		t.Fatalf("manual refresh: %v, calls=%d", err, requests.Load())
+	}
+}
+
+func TestIncompleteCostsPageIsNotAZeroBill(t *testing.T) {
+	for _, body := range []string{`{}`, `{"data":[],"has_more":true}`, `{"data":[],"has_more":true,"next_page":"again"}`} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) { io.WriteString(writer, body) }))
+		_, _, _, err := fetchOfficialCosts(context.Background(), upstream.Client(), upstream.URL, "admin-key", time.Now())
+		upstream.Close()
+		if err == nil {
+			t.Errorf("accepted incomplete response: %s", body)
+		}
+	}
+}
+
+func TestUnsyncedUsageOmitsBillingTime(t *testing.T) {
+	t.Setenv("OPENAI_ADMIN_API_KEY", "")
+	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
+	writer := httptest.NewRecorder()
+	service.writeAdminUsage(writer)
+	var data struct {
+		Configured *bool                      `json:"official_cost_configured"`
+		Usage      map[string]json.RawMessage `json:"usage"`
+	}
+	if err := json.Unmarshal(writer.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Configured == nil || *data.Configured || data.Usage == nil || data.Usage["official_cost_synced_at"] != nil {
+		t.Fatalf("unexpected billing state: %+v", data)
+	}
+}
 
 func TestFetchOfficialCostsAggregatesMonthlyBuckets(t *testing.T) {
 	var receivedQuery url.Values

@@ -21,16 +21,18 @@ import (
 )
 
 type Server struct {
-	configMu   sync.RWMutex
-	mutationMu sync.Mutex
-	config     config.Config
-	routes     map[string]*keyRoute
-	pools      []*proxy.Pool
-	logger     *slog.Logger
-	errors     *errorLogBuffer
-	sessions   *adminSessionStore
-	usage      *usageTracker
-	sequence   atomic.Uint64
+	configMu        sync.RWMutex
+	mutationMu      sync.Mutex
+	config          config.Config
+	routes          map[string]*keyRoute
+	pools           []*proxy.Pool
+	logger          *slog.Logger
+	errors          *errorLogBuffer
+	sessions        *adminSessionStore
+	usage           *usageTracker
+	costSyncMu      sync.Mutex
+	costLastAttempt time.Time
+	sequence        atomic.Uint64
 }
 
 type keyRoute struct {

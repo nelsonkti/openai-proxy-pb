@@ -16,11 +16,51 @@ async function api(path,opt={}){opt.credentials='same-origin';opt.headers=Object
 function showLogin(){$('authLoading').classList.add('hidden');$('app').classList.add('hidden');$('login').classList.remove('hidden');document.body.classList.remove('authPending','authenticated')}function showApp(){$('authLoading').classList.add('hidden');$('login').classList.add('hidden');$('app').classList.remove('hidden');document.body.classList.remove('authPending');document.body.classList.add('authenticated')}
 async function login(e){e.preventDefault();$('loginButton').disabled=true;try{await api('/api/login',{method:'POST',body:JSON.stringify({api_key:$('apiKey').value})});showApp();await load()}catch(err){$('loginError').textContent=err.message;showLogin()}finally{$('loginButton').disabled=false}}
 async function logout(){try{await api('/api/logout',{method:'POST'})}finally{location.reload()}}
-function fmt(n){return Number(n||0).toLocaleString('zh-CN')}function dt(v){if(!v)return '-';return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)).replace(/\//g,'-')}
+const countUnits=[[1,''],[1e3,'k'],[1e6,'M'],[1e8,'亿'],[1e12,'万亿']];
+const exactCount=new Intl.NumberFormat('zh-CN'), usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:6});
+let billingConfigured=false,syncingCosts=false;
+function compactCount(value){
+  const count=Number(value||0);
+  for(let index=countUnits.length-1;index>=1;index--){
+    const [scale,suffix]=countUnits[index];if(count<scale)continue;
+    const rounded=Math.round(count/scale*100)/100,next=countUnits[index+1];
+    return next&&rounded*scale>=next[0]?'1'+next[1]:String(rounded)+suffix
+  }
+  return String(count)
+}
+function countMarkup(value){return '<span title="'+exactCount.format(value||0)+'">'+compactCount(value)+'</span>'}
+function money(amount){return amount!==0&&Math.abs(amount)<0.000001?(amount<0?'−':'')+'< $0.000001':usd.format(amount)}
+function dt(v){if(!v)return '-';return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)).replace(/\//g,'-')}
 function esc(v){return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function render(data){latest=data||{};let t=latest.total||{};$('requests').textContent=fmt(t.requests);$('tokens').textContent=fmt(t.total_tokens);$('prompt').textContent=fmt(t.prompt_tokens);$('completion').textContent=fmt(t.completion_tokens);$('cost').textContent=latest.official_cost_synced_at?'$'+Number(latest.official_cost_usd||0).toFixed(2):'未同步';$('periodHint').textContent='统计总计会汇总各 Key 当前周期；官网费用最后同步：'+(latest.official_cost_synced_at?dt(latest.official_cost_synced_at):'未同步')+'（北京时间）';if(latest.official_cost_error){$('notice').className='notice warning';$('notice').textContent='官网费用同步失败：'+latest.official_cost_error+'；本地 Token 统计不受影响。'}let keys=window.keys||[];let costs=latest.official_cost_by_key||{};$('count').textContent=keys.length+' 个 Key';$('rows').innerHTML=keys.length?keys.map(k=>{let id=String(k.id),x=(latest.keys||{})[id]||{},p=(latest.key_periods||{})[id]||{},cost=k.openai_key_id&&Object.prototype.hasOwnProperty.call(costs,k.openai_key_id)?'$'+Number(costs[k.openai_key_id]||0).toFixed(2):'—';return '<tr><td><input type="checkbox" '+(selected.has(k.id)?'checked':'')+' onchange="toggle('+k.id+',this.checked)"></td><td><strong>'+esc(k.name||'未命名 Key')+'</strong><div class="subline">'+esc(k.upstream_key||'')+'</div></td><td>'+fmt(x.requests)+'</td><td>'+fmt(x.prompt_tokens)+'</td><td>'+fmt(x.completion_tokens)+'</td><td>'+fmt(x.total_tokens)+'</td><td>'+cost+'</td><td>每月 '+(p.reset_day||k.usage_reset_day||1)+' 日</td><td>'+dt(p.period_start)+' 起</td><td>'+dt(p.next_reset_at)+'</td><td><button class="danger" onclick="resetOne('+k.id+')">清零</button></td></tr>'}).join(''):'<tr><td colspan="11" class="muted">暂无 Key 统计</td></tr>'}
+function keyCost(keyID){
+  if(!latest.official_cost_synced_at)return billingConfigured?'未同步':'未配置账单';
+  if(!keyID)return '未绑定 Key ID';
+  const costs=latest.official_cost_by_key||{};
+  return Object.hasOwn(costs,keyID)?money(costs[keyID]):'账单未匹配';
+}
+function render(data){
+  latest=data||{};const totals=latest.total||{}, syncedAt=latest.official_cost_synced_at;
+  for(const [id,field] of Object.entries({requests:'requests',tokens:'total_tokens',prompt:'prompt_tokens',completion:'completion_tokens'}))$(id).innerHTML=countMarkup(totals[field]);
+  $('cost').textContent=syncedAt?money(latest.official_cost_usd):(billingConfigured?'未同步':'未配置账单');
+  $('periodHint').textContent=(syncedAt?'组织账单最后同步：'+dt(syncedAt)+'（北京时间）。':'')+(billingConfigured?'打开此页会同步本月组织账单，也可手动刷新。单个 Key 请在秘钥池绑定同一组织的官方 Key ID；未匹配不是零费用。':'请在服务端设置 OPENAI_ADMIN_API_KEY 并重启，再同步官网费用。');
+  $('syncButton').disabled=!billingConfigured||syncingCosts;
+  if(latest.official_cost_error)notice('官网费用同步失败：'+latest.official_cost_error+'；本地 Token 统计不受影响。',true);
+  const keys=window.keys||[];$('count').textContent=keys.length+' 个 Key';
+  $('rows').innerHTML=keys.length?keys.map(key=>{
+    const id=String(key.id),usage=(latest.keys||{})[id]||{},period=(latest.key_periods||{})[id]||{};
+    const counts=[usage.requests,usage.prompt_tokens,usage.completion_tokens,usage.total_tokens].map(value=>'<td>'+countMarkup(value)+'</td>').join('');
+    return '<tr><td><input type="checkbox" '+(selected.has(key.id)?'checked':'')+' onchange="toggle('+key.id+',this.checked)"></td><td><strong>'+esc(key.name||'未命名 Key')+'</strong><div class="subline">'+esc(key.upstream_key||'')+'</div></td>'+counts+'<td>'+esc(keyCost(key.openai_key_id))+'</td><td>每月 '+(period.reset_day||key.usage_reset_day||1)+' 日</td><td>'+dt(period.period_start)+' 起</td><td>'+dt(period.next_reset_at)+'</td><td><button class="danger" onclick="resetOne('+key.id+')">清零</button></td></tr>'
+  }).join(''):'<tr><td colspan="11" class="muted">暂无 Key 统计</td></tr>'
+}
 function toggle(id,on){on?selected.add(id):selected.delete(id)}function toggleAll(on){(window.keys||[]).forEach(k=>on?selected.add(k.id):selected.delete(k.id));render(latest)}
 async function reset(ids,label,allowEmpty=false){if(!ids.length&&!allowEmpty)return alert('请先选择 Key');if(!confirm('确定'+label+'？清零后不可恢复，官网账单不受影响。'))return;try{let d=await api('/api/usage/reset',{method:'POST',body:JSON.stringify({key_ids:ids})});selected.clear();render(d.usage);notice('已'+label)}catch(e){notice(e.message,true)}}function resetOne(id){reset([id],'清零该 Key')}function resetSelected(){reset(Array.from(selected),'清零选中 Key')}function resetAll(){reset([],'清零全部 Key',true)}
-function notice(text,bad){$('notice').className='notice'+(bad?' warning':'');$('notice').textContent=text}async function syncCosts(){let b=$('syncButton');b.disabled=true;try{let d=await api('/api/usage/sync',{method:'POST'});render(d.usage);notice('官网费用已同步')}catch(e){notice(e.message,true)}finally{b.disabled=false}}
-async function load(){try{let s=await api('/api/usage');window.keys=s.keys||[];render(s.usage)}catch(e){if(String(e.message).includes('401'))showLogin();else notice(e.message,true)}}api('/api/usage').then(()=>{showApp();load()}).catch(()=>showLogin());
+function notice(text,bad){$('notice').className='notice'+(bad?' warning':'');$('notice').textContent=text}
+async function syncCosts(automatic=false){
+  if(syncingCosts||!billingConfigured)return;
+  syncingCosts=true;const button=$('syncButton');button.disabled=true;button.textContent='正在同步…';
+  try{const result=await api('/api/usage/sync'+(automatic?'?auto=1':''),{method:'POST'});render(result.usage);if(!result.usage.official_cost_error)notice('官网费用已同步')}
+  catch(error){notice('官网费用同步失败：'+error.message+'；本地 Token 统计不受影响。',true)}
+  finally{syncingCosts=false;button.disabled=!billingConfigured;button.textContent='同步官网费用'}
+}
+async function load(){try{const status=await api('/api/usage');window.keys=status.keys||[];billingConfigured=status.official_cost_configured;render(status.usage);showApp();if(billingConfigured)syncCosts(true)}catch(error){if(String(error.message).includes('401'))showLogin();else {showApp();notice(error.message,true)}}}load();
 </script></body></html>`
