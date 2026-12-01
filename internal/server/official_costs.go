@@ -15,7 +15,12 @@ import (
 
 const defaultOfficialCostsURL = "https://api.openai.com/v1/organization/costs"
 
-func officialCostsAdminKey() string { return strings.TrimSpace(os.Getenv("OPENAI_ADMIN_API_KEY")) }
+func officialCostsAdminKey(configuredKey string) string {
+	if envKey := strings.TrimSpace(os.Getenv("OPENAI_ADMIN_API_KEY")); envKey != "" {
+		return envKey
+	}
+	return strings.TrimSpace(configuredKey)
+}
 
 type officialCostResult struct {
 	Amount struct {
@@ -38,7 +43,7 @@ type officialCostsResponse struct {
 func (s *Server) syncOfficialCosts(ctx context.Context, automatic bool) error {
 	s.costSyncMu.Lock()
 	defer s.costSyncMu.Unlock()
-	apiKey := officialCostsAdminKey()
+	apiKey := officialCostsAdminKey(s.configSnapshot().OpenAIAdminAPIKey)
 	if apiKey == "" {
 		return s.setOfficialCostError(fmt.Errorf("OPENAI_ADMIN_API_KEY is not configured"))
 	}

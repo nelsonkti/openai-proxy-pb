@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,44 @@ func TestUnsyncedUsageOmitsBillingTime(t *testing.T) {
 	}
 	if data.Configured == nil || *data.Configured || data.Usage == nil || data.Usage["official_cost_synced_at"] != nil {
 		t.Fatalf("unexpected billing state: %+v", data)
+	}
+}
+
+func TestBillingKeyFromYAMLAndEnvironment(t *testing.T) {
+	const fileKey = "test-file-credential"
+	const envKey = "test-env-credential"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("OPENAI_ADMIN_API_KEY: "+fileKey+"\nproject_key: client\nkeys:\n  - upstream_key: upstream\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newTestServerWithConfig(t, nil, cfg)
+	for _, tc := range []struct{ name, env, want string }{
+		{"file only", "", fileKey}, {"empty override", "  ", fileKey}, {"environment wins", envKey, envKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPENAI_ADMIN_API_KEY", tc.env)
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("Authorization") != "Bearer "+tc.want {
+					t.Error("wrong billing credential")
+				}
+				io.WriteString(writer, `{"data":[]}`)
+			}))
+			defer upstream.Close()
+			t.Setenv("OPENAI_COSTS_API_URL", upstream.URL)
+			writer := httptest.NewRecorder()
+			service.writeAdminUsage(writer)
+			body := writer.Body.String()
+			if !strings.Contains(body, `"official_cost_configured":true`) || strings.Contains(body, fileKey) || strings.Contains(body, envKey) {
+				t.Fatal("usage endpoint must report only billing credential availability")
+			}
+			if err := service.syncOfficialCosts(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

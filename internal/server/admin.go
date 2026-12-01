@@ -324,7 +324,7 @@ func (s *Server) writeAdminUsage(writer http.ResponseWriter) {
 	}
 	s.writeWithUsage(writer, map[string]any{
 		"timezone":                 "Asia/Shanghai",
-		"official_cost_configured": officialCostsAdminKey() != "",
+		"official_cost_configured": officialCostsAdminKey(cfg.OpenAIAdminAPIKey) != "",
 		"keys":                     statuses,
 		"currency":                 "USD",
 		"config":                   len(cfg.Keys),

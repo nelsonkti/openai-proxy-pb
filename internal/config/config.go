@@ -87,14 +87,15 @@ func (s *Size) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
-	SourcePath  string         `yaml:"-"`
-	ProjectKey  string         `yaml:"project_key"`
-	KeyStrategy string         `yaml:"key_strategy"`
-	Server      ServerConfig   `yaml:"server"`
-	Admin       AdminConfig    `yaml:"admin"`
-	Logging     LoggingConfig  `yaml:"logging"`
-	Upstream    UpstreamConfig `yaml:"upstream"`
-	Keys        []KeyConfig    `yaml:"keys"`
+	SourcePath        string         `yaml:"-"`
+	ProjectKey        string         `yaml:"project_key"`
+	OpenAIAdminAPIKey string         `yaml:"OPENAI_ADMIN_API_KEY,omitempty" json:"-"`
+	KeyStrategy       string         `yaml:"key_strategy"`
+	Server            ServerConfig   `yaml:"server"`
+	Admin             AdminConfig    `yaml:"admin"`
+	Logging           LoggingConfig  `yaml:"logging"`
+	Upstream          UpstreamConfig `yaml:"upstream"`
+	Keys              []KeyConfig    `yaml:"keys"`
 }
 
 type ServerConfig struct {

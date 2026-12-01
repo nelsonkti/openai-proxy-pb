@@ -42,7 +42,7 @@ function render(data){
   latest=data||{};const totals=latest.total||{}, syncedAt=latest.official_cost_synced_at;
   for(const [id,field] of Object.entries({requests:'requests',tokens:'total_tokens',prompt:'prompt_tokens',completion:'completion_tokens'}))$(id).innerHTML=countMarkup(totals[field]);
   $('cost').textContent=syncedAt?money(latest.official_cost_usd):(billingConfigured?'未同步':'未配置账单');
-  $('periodHint').textContent=(syncedAt?'组织账单最后同步：'+dt(syncedAt)+'（北京时间）。':'')+(billingConfigured?'打开此页会同步本月组织账单，也可手动刷新。单个 Key 请在秘钥池绑定同一组织的官方 Key ID；未匹配不是零费用。':'请在服务端设置 OPENAI_ADMIN_API_KEY 并重启，再同步官网费用。');
+  $('periodHint').textContent=(syncedAt?'组织账单最后同步：'+dt(syncedAt)+'（北京时间）。':'')+(billingConfigured?'打开此页会同步本月组织账单，也可手动刷新。单个 Key 请在秘钥池绑定同一组织的官方 Key ID；未匹配不是零费用。':'请在配置文件顶层或服务环境变量中设置 OPENAI_ADMIN_API_KEY，重启后同步官网费用。');
   $('syncButton').disabled=!billingConfigured||syncingCosts;
   if(latest.official_cost_error)notice('官网费用同步失败：'+latest.official_cost_error+'；本地 Token 统计不受影响。',true);
   const keys=window.keys||[];$('count').textContent=keys.length+' 个 Key';
