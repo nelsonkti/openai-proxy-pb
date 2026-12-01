@@ -62,12 +62,20 @@ func TestLocalBillingJSONAndStream(t *testing.T) {
 }
 
 func TestLocalBillingReasonsAndRates(t *testing.T) {
+	prices, err := loadPriceTable("")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, model, tier, raw, reason string
 		want                           int64
 	}{
 		{"image", "gpt-image-1", "", `{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"text_tokens":3,"image_tokens":7}}`, "priced", 165000},
 		{"long context", "gpt-5.4", "default", `{"input_tokens":273000,"output_tokens":2}`, "priced", 1365045000},
+		{"frozen codex rate", "gpt-5.2-codex-2026-01-01", "default", `{"input_tokens":100,"output_tokens":5,"input_tokens_details":{"cached_tokens":40}}`, "priced", 182000},
+		{"standard tier", "gpt-6.2-sol", "standard", `{"input_tokens":100,"output_tokens":2,"input_tokens_details":{"cached_tokens":40}}`, "priced", 144000},
+		{"cache write split", "gpt-5.6-sol", "default", `{"input_tokens":100,"output_tokens":2,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":30,"cache_write_tokens_details":{"ttl_30m_tokens":20,"ttl_12h_tokens":10}}}`, "priced", 480000},
+		{"unknown cache duration", "gpt-5.6-sol", "default", `{"input_tokens":100,"output_tokens":2,"input_tokens_details":{"cache_write_tokens":20}}`, "usage_breakdown", 0},
 		{"reported zero", "gpt-4o-mini", "", `{"input_tokens":0,"output_tokens":0}`, "priced", 0},
 		{"unknown", "custom", "", `{"input_tokens":10,"output_tokens":1}`, "unknown_model", 0},
 		{"missing", "gpt-4o-mini", "", `null`, "no_usage", 0},
@@ -78,7 +86,7 @@ func TestLocalBillingReasonsAndRates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := usageCapture{billing: billingRequest{Model: tc.model, Tier: tc.tier, Status: 200}}
 			capture.readUsage([]byte(tc.raw))
-			quote := estimateTokens(capture.billing, capture.usage)
+			quote := prices.estimateTokens(capture.billing, capture.usage)
 			if quote.reason != tc.reason || (quote.amount != nil) != (tc.reason == "priced") || quote.amount != nil && *quote.amount != tc.want {
 				t.Fatalf("quote %+v", quote)
 			}
@@ -87,9 +95,13 @@ func TestLocalBillingReasonsAndRates(t *testing.T) {
 }
 
 func TestDirectImageRequestUsesStandardInputRates(t *testing.T) {
+	prices, err := loadPriceTable("")
+	if err != nil {
+		t.Fatal(err)
+	}
 	capture := usageCapture{billing: billingRequest{Model: "gpt-image-2", Status: 200, DirectImage: true}}
 	capture.readUsage([]byte(`{"input_tokens":10,"output_tokens":1,"input_tokens_details":{"text_tokens":4,"image_tokens":6,"cached_tokens":5}}`))
-	quote := estimateTokens(capture.billing, capture.usage)
+	quote := prices.estimateTokens(capture.billing, capture.usage)
 	if quote.amount == nil || *quote.amount != 98000 || capture.billing.Details.Cached != 5 {
 		t.Fatalf("unexpected estimate or modified raw usage: %+v", quote)
 	}

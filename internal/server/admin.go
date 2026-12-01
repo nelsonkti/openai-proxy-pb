@@ -339,11 +339,12 @@ func (s *Server) writeAdminUsage(writer http.ResponseWriter) {
 		statuses = append(statuses, pool.Statuses()...)
 	}
 	s.writeWithUsage(writer, map[string]any{
-		"timezone":                 "Asia/Shanghai",
-		"official_cost_configured": officialCostsAdminKey(cfg.OpenAIAdminAPIKey) != "",
-		"keys":                     statuses,
-		"currency":                 "USD",
-		"config":                   len(cfg.Keys),
+		"timezone":                       "Asia/Shanghai",
+		"official_cost_configured":       officialCostsAdminKey(cfg.OpenAIAdminAPIKey) != "",
+		"model_rates_nano_usd_per_token": s.usage.prices,
+		"keys":                           statuses,
+		"currency":                       "USD",
+		"config":                         len(cfg.Keys),
 	})
 }
 

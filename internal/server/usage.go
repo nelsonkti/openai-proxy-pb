@@ -47,11 +47,16 @@ type usageSnapshot struct {
 
 type usageTracker struct {
 	db        *sql.DB
+	prices    priceTable
 	mu        sync.RWMutex
 	resetDays map[int]int
 }
 
 func newUsageTracker(configPath string) (*usageTracker, error) {
+	prices, err := loadPriceTable(configPath)
+	if err != nil {
+		return nil, err
+	}
 	path := ":memory:"
 	if configPath != "" {
 		path = configPath + ".usage.db"
@@ -68,7 +73,7 @@ func newUsageTracker(configPath string) (*usageTracker, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	tracker := &usageTracker{db: db}
+	tracker := &usageTracker{db: db, prices: prices}
 	if err := tracker.initialize(configPath); err != nil {
 		db.Close()
 		return nil, err
@@ -207,7 +212,7 @@ func (tracker *usageTracker) record(keyID int, usage tokenUsage, request billing
 	if err := ensureKeyPeriod(tx, keyID, usagePeriodStart(now, tracker.resetDays[keyID])); err != nil {
 		return err
 	}
-	quote := estimateTokens(request, usage)
+	quote := tracker.prices.estimateTokens(request, usage)
 	if err := insertRequest(tx, now, keyID, usage, request, quote); err != nil {
 		return err
 	}

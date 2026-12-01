@@ -7,36 +7,25 @@ import (
 	"time"
 )
 
-type tokenRates struct {
-	Input       int64 `json:"input"`
-	Cached      int64 `json:"cached"`
-	Output      int64 `json:"output"`
-	ImageInput  int64 `json:"image_input,omitempty"`
-	CachedImage int64 `json:"cached_image,omitempty"`
+type modelRates[T ~int64] struct {
+	Input       T    `json:"input"`
+	Cached      T    `json:"cached"`
+	Output      T    `json:"output"`
+	ImageInput  T    `json:"image_input,omitempty"`
+	CachedImage T    `json:"cached_image,omitempty"`
+	Write30m    T    `json:"write_30m,omitempty"`
+	Write12h    T    `json:"write_12h,omitempty"`
+	LongContext bool `json:"long_context_272k,omitempty"`
 }
 
-var standardNanoUSDPerToken = map[string]tokenRates{
-	"gpt-4o-mini":            {150, 75, 600, 0, 0},
-	"gpt-4o":                 {2500, 1250, 10000, 0, 0},
-	"gpt-4.1":                {2000, 500, 8000, 0, 0},
-	"gpt-4.1-mini":           {400, 100, 1600, 0, 0},
-	"gpt-4.1-nano":           {100, 25, 400, 0, 0},
-	"gpt-5":                  {1250, 125, 10000, 0, 0},
-	"gpt-5-mini":             {250, 25, 2000, 0, 0},
-	"gpt-5-nano":             {50, 5, 400, 0, 0},
-	"gpt-5.2":                {1750, 175, 14000, 0, 0},
-	"gpt-5.3-codex":          {1750, 175, 14000, 0, 0},
-	"gpt-5.4":                {2500, 250, 15000, 0, 0},
-	"gpt-5.4-mini":           {750, 75, 4500, 0, 0},
-	"gpt-5.5":                {5000, 500, 30000, 0, 0},
-	"gpt-image-1":            {5000, 1250, 40000, 10000, 2500},
-	"gpt-image-1.5":          {5000, 1250, 32000, 8000, 2000},
-	"gpt-image-2":            {5000, 1250, 30000, 8000, 2000},
-	"gpt-image-2.5-sunburst": {5000, 1250, 30000, 8000, 2000},
-	"gpt-image-2.5-flare":    {5000, 1250, 30000, 8000, 2000},
-}
+type tokenRates = modelRates[int64]
 
 type usageDetails struct {
+	Write        int64 `json:"cache_write_tokens,omitempty"`
+	WriteDetails *struct {
+		Short int64 `json:"ttl_30m_tokens"`
+		Long  int64 `json:"ttl_12h_tokens"`
+	} `json:"cache_write_tokens_details,omitempty"`
 	Cached        int64 `json:"cached_tokens"`
 	Audio         int64 `json:"audio_tokens"`
 	Image         int64 `json:"image_tokens"`
@@ -61,20 +50,21 @@ type priceQuote struct {
 	reason string
 }
 
-func publishedRates(model string) (string, tokenRates, bool) {
+func (prices priceTable) publishedRates(model string) (string, tokenRates, bool) {
+	exact, found := prices[model]
 	if len(model) > 11 && model[len(model)-11] == '-' {
 		if _, err := time.Parse("2006-01-02", model[len(model)-10:]); err == nil {
-			if model == "gpt-4o-2024-05-13" {
-				return model, tokenRates{5000, 0, 15000, 0, 0}, true
-			}
 			model = model[:len(model)-11]
 		}
 	}
-	rates, ok := standardNanoUSDPerToken[model]
+	if found {
+		return model, exact, true
+	}
+	rates, ok := prices[model]
 	return model, rates, ok
 }
 
-func estimateTokens(req billingRequest, usage tokenUsage) priceQuote {
+func (prices priceTable) estimateTokens(req billingRequest, usage tokenUsage) priceQuote {
 	unknown := func(reason string) priceQuote { return priceQuote{reason: reason} }
 	if req.Status < 200 || req.Status >= 300 {
 		return unknown("upstream_error")
@@ -82,19 +72,21 @@ func estimateTokens(req billingRequest, usage tokenUsage) priceQuote {
 	if !req.HasUsage {
 		return unknown("no_usage")
 	}
-	model, rates, ok := publishedRates(req.Model)
+	model, rates, ok := prices.publishedRates(req.Model)
 	if !ok {
 		return unknown("unknown_model")
 	}
-	if req.Tier != "" && req.Tier != "auto" && req.Tier != "default" {
+	if req.Tier != "" && req.Tier != "auto" && req.Tier != "default" && req.Tier != "standard" {
 		return unknown("unsupported_tier")
 	}
 	if !req.HasBreakdown || usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 || usage.TotalTokens != usage.PromptTokens+usage.CompletionTokens {
 		return unknown("usage_breakdown")
 	}
-	if (model == "gpt-5.4" || model == "gpt-5.5") && usage.PromptTokens > 272000 {
+	if rates.LongContext && usage.PromptTokens > 272000 {
 		rates.Input *= 2
 		rates.Cached *= 2
+		rates.Write30m *= 2
+		rates.Write12h *= 2
 		rates.Output = rates.Output * 3 / 2
 	}
 	details := req.Details
@@ -124,8 +116,15 @@ func estimateTokens(req billingRequest, usage tokenUsage) priceQuote {
 	if cachedText < 0 || cachedImage < 0 || cachedText > text || cachedImage > image || cachedText+cachedImage != details.Cached {
 		return unknown("usage_breakdown")
 	}
+	var write30m, write12h int64
+	if details.WriteDetails != nil {
+		write30m, write12h = details.WriteDetails.Short, details.WriteDetails.Long
+	}
+	if details.Write < 0 || details.Write > text-cachedText || write30m < 0 || write30m > details.Write || write12h != details.Write-write30m {
+		return unknown("usage_breakdown")
+	}
 	var amount int64
-	for _, part := range [][2]int64{{text - cachedText, rates.Input}, {cachedText, rates.Cached}, {image - cachedImage, rates.ImageInput}, {cachedImage, rates.CachedImage}, {usage.CompletionTokens, rates.Output}} {
+	for _, part := range [][2]int64{{text - cachedText - details.Write, rates.Input}, {cachedText, rates.Cached}, {write30m, rates.Write30m}, {write12h, rates.Write12h}, {image - cachedImage, rates.ImageInput}, {cachedImage, rates.CachedImage}, {usage.CompletionTokens, rates.Output}} {
 		count, rate := part[0], part[1]
 		if count == 0 {
 			continue

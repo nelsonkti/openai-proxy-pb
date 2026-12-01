@@ -8,7 +8,8 @@ var adminUsagePage = `<!doctype html>
 </style></head><body class="authPending"><div id="authLoading" class="authLoading">正在验证登录状态…</div><main>
 <section id="login" class="card center"><h1>OpenAI Proxy</h1><p class="muted">登录后查看用量统计。</p><form onsubmit="login(event)"><input id="apiKey" type="password" autocomplete="current-password" required autofocus><button id="loginButton" type="submit">登录</button><p id="loginError" class="error"></p></form></section>
 <div id="app" class="hidden"><section class="card"><div class="toolbar"><h1>用量统计</h1><nav class="nav"><a id="keysLink" href="#">秘钥池</a><a class="active" href="#">用量统计</a><a id="logsLink" href="#">运行日志</a></nav><button class="secondary" onclick="logout()">退出登录</button></div><p class="muted">本地 Token 按每个 Key 的自定义周期统计；每月第几日 00:00（北京时间）自动开始新周期。官网费用仍按 OpenAI 官方自然月账单口径展示。</p></section>
-<section class="stats"><div class="stat"><span class="muted">请求次数</span><strong id="requests">0</strong></div><div class="stat"><span class="muted">总 Token</span><strong id="tokens">0</strong></div><div class="stat"><span class="muted">输入 Token</span><strong id="prompt">0</strong></div><div class="stat"><span class="muted">输出 Token</span><strong id="completion">0</strong></div><div class="stat"><span class="muted">官网费用</span><strong id="cost">未同步</strong></div></section>
+<section class="stats"><div class="stat"><span class="muted">请求次数</span><strong id="requests">0</strong></div><div class="stat"><span class="muted">总 Token</span><strong id="tokens">0</strong></div><div class="stat"><span class="muted">输入 Token</span><strong id="prompt">0</strong></div><div class="stat"><span class="muted">输出 Token</span><strong id="completion">0</strong></div><div class="stat"><span class="muted">本地估算费用（USD）</span><strong id="localCost">—</strong><div class="subline" id="coverage"></div></div></section>
+<section class="card"><details><summary>查看固定模型单价（USD / 百万 Token）</summary><p class="muted">下表是当前生效的标准费率，不依赖官网账单同步。更新配置目录的 model_prices.json 并重启后，只影响新请求。</p><div class="tableWrap"><table><thead><tr><th>模型</th><th>输入</th><th>缓存输入</th><th>输出</th><th>缓存写入 30 分钟 / 12 小时</th><th>图像输入 / 缓存</th><th>长上下文</th></tr></thead><tbody id="priceRows"></tbody></table></div></details></section>
 <section class="card" aria-labelledby="billingTitle"><div class="sectionHead"><div><h2 id="billingTitle">官网账单</h2><p id="periodHint" class="muted"></p></div><button id="syncButton" onclick="syncCosts()" disabled>同步官网费用</button></div>
 <details id="billDetails" class="billDetails"><summary>费用明细（USD） <strong id="billTotal">未同步</strong></summary><div class="billContent"><p id="billHint" class="muted"></p><div id="billRows" class="billRows"></div></div></details>
 <div id="notice" class="notice hidden" role="status"></div></section>
@@ -42,6 +43,13 @@ function estimateText(estimate,requests){
   const amount=money((estimate?.nano_usd||0)/1e9);
   return missing>0?(priced?amount+' · ':'')+missing+' 笔未计价':amount;
 }
+function renderPrices(prices){
+  const rows=$('priceRows'),price=value=>value?money(value/1000):'—';rows.replaceChildren();
+  for(const model of Object.keys(prices).sort()){
+    const rates=prices[model],row=rows.insertRow();
+    for(const value of [model,price(rates.input),price(rates.cached),price(rates.output),price(rates.write_30m)+' / '+price(rates.write_12h),price(rates.image_input)+' / '+price(rates.cached_image),rates.long_context_272k?'输入超 272k：输入及缓存 ×2，输出 ×1.5':'—'])row.insertCell().textContent=value;
+  }
+}
 let ledgerLoaded=false,ledgerBusy=false,ledgerCursor=0;
 async function loadLedger(older=false){
   if(ledgerBusy)return;ledgerBusy=true;$('ledgerMore').disabled=true;$('ledgerRefresh').disabled=true;$('ledgerHint').textContent='正在读取…';
@@ -56,8 +64,8 @@ async function loadLedger(older=false){
   }catch(error){$('ledgerHint').textContent='读取失败：'+error.message}finally{ledgerBusy=false;$('ledgerMore').disabled=false;$('ledgerRefresh').disabled=false}
 }
 function renderBill(keys){
-  const syncedAt=latest.official_cost_synced_at,total=$('cost').textContent;
-  $('billTotal').textContent=syncedAt?'组织合计 '+total:total;
+  const syncedAt=latest.official_cost_synced_at;
+  $('billTotal').textContent=syncedAt?'组织合计 '+money(latest.official_cost_usd):(billingConfigured?'未同步':'未配置对账');
   $('periodHint').textContent=syncedAt?'最后同步：'+dt(syncedAt)+'（北京时间）':'尚无已同步账单';
   if(!billingConfigured)$('periodHint').textContent+=' · 请配置 OPENAI_ADMIN_API_KEY 并重启服务';
   const entries=Object.entries(latest.official_cost_by_key||{}).sort((left,right)=>right[1]-left[1]);
@@ -72,11 +80,13 @@ function renderBill(keys){
 function render(data){
   latest=data||{};const totals=latest.total||{}, syncedAt=latest.official_cost_synced_at;
   for(const [id,field] of Object.entries({requests:'requests',tokens:'total_tokens',prompt:'prompt_tokens',completion:'completion_tokens'}))$(id).innerHTML=countMarkup(totals[field]);
-  $('cost').textContent=syncedAt?money(latest.official_cost_usd):(billingConfigured?'未同步':'未配置账单');
+  const estimate=latest.local_estimate||{},priced=estimate.priced_requests||0,requests=totals.requests||0;
+  $('localCost').textContent=requests&&!priced?'未计价':money((estimate.nano_usd||0)/1e9);
+  $('coverage').textContent='已计价 '+priced+' / '+requests+' 笔';
   $('syncButton').disabled=!billingConfigured||syncingCosts||resetting;
   if(latest.official_cost_error)notice('同步失败：'+latest.official_cost_error+(syncedAt?'。显示上次成功同步的账单。':''),true);
   const keys=window.keys||[];$('count').textContent=keys.length+' 个 Key';
-  $('estimateSummary').textContent='当前周期本地估算：'+estimateText(latest.local_estimate,totals.requests)+'。无需绑定官方 Key；官网账单单独核对。';
+  $('estimateSummary').textContent=priced<requests?'未计价请求不计入金额。展开下方「逐笔请求与计费明细」可查看模型和原因；仅有历史汇总、没有逐笔明细的用量无法补算。':'按本地固定单价估算，无需绑定官方 Key。';
   renderBill(keys);
   $('rows').innerHTML=keys.length?keys.map(key=>{
     const id=String(key.id),usage=(latest.keys||{})[id]||{},period=(latest.key_periods||{})[id]||{};
@@ -109,5 +119,5 @@ async function syncCosts(automatic=false){
   catch(error){notice('同步失败：'+error.message+(latest?.official_cost_synced_at?'。显示上次成功同步的账单。':''),true)}
   finally{syncingCosts=false;updateSelection();button.disabled=!billingConfigured;button.textContent='同步官网费用'}
 }
-async function load(){try{const status=await api('/api/usage');window.keys=status.keys||[];billingConfigured=status.official_cost_configured;render(status.usage);showApp();if(billingConfigured)syncCosts(true)}catch(error){if(String(error.message).includes('401'))showLogin();else {showApp();notice(error.message,true)}}}load();
+async function load(){try{const status=await api('/api/usage');window.keys=status.keys||[];billingConfigured=status.official_cost_configured;renderPrices(status.model_rates_nano_usd_per_token||{});render(status.usage);showApp();if(billingConfigured)syncCosts(true)}catch(error){if(String(error.message).includes('401'))showLogin();else {showApp();notice(error.message,true)}}}load();
 </script></body></html>`
