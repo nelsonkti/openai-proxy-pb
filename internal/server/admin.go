@@ -130,6 +130,7 @@ func (s *Server) isAdminPath(path string) bool {
 }
 
 func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) {
+	writer.Header().Set("Cache-Control", "no-store")
 	adminPath := s.configSnapshot().Admin.Path
 	relative := strings.TrimPrefix(request.URL.Path, adminPath)
 	if relative == "" || relative == "/" {
@@ -137,14 +138,26 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 			writeAPIError(writer, http.StatusMethodNotAllowed, "invalid_request_error", "HTTP method is not supported", nil)
 			return
 		}
+		if !s.authorizeAdmin(request) {
+			s.writeAdminLoginPage(writer, "")
+			return
+		}
 		s.writeAdminPage(writer)
 		return
 	}
 	if relative == "/logs" && request.Method == http.MethodGet {
+		if !s.authorizeAdmin(request) {
+			s.writeAdminLoginPage(writer, "/logs")
+			return
+		}
 		s.writeAdminLogsPage(writer)
 		return
 	}
 	if relative == "/usage" && request.Method == http.MethodGet {
+		if !s.authorizeAdmin(request) {
+			s.writeAdminLoginPage(writer, "/usage")
+			return
+		}
 		s.writeAdminUsagePage(writer)
 		return
 	}

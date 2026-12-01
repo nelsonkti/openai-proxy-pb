@@ -252,6 +252,45 @@ func TestAdminKeyModelsListsSortedUniqueModels(t *testing.T) {
 	}
 }
 
+func TestAdminMutationsRequireAuthentication(t *testing.T) {
+	service := newTestServerWithConfig(t, nil, config.Config{
+		Admin: config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
+		Keys:  []config.KeyConfig{{ID: 1, Key: "client", UpstreamKey: "upstream"}},
+	})
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"status", http.MethodGet, "/admin/api/status", ""},
+		{"usage", http.MethodGet, "/admin/api/usage", ""},
+		{"logs", http.MethodGet, "/admin/api/logs", ""},
+		{"create key", http.MethodPost, "/admin/api/keys", `{"upstream_key":"new-upstream"}`},
+		{"update key", http.MethodPut, "/admin/api/keys/1", `{"name":"changed"}`},
+		{"delete key", http.MethodDelete, "/admin/api/keys/1", ""},
+		{"enable key", http.MethodPost, "/admin/api/keys/1/enable", ""},
+		{"test key", http.MethodPost, "/admin/api/keys/1/test", `{"model":"gpt-4o-mini"}`},
+		{"list models", http.MethodGet, "/admin/api/keys/1/models", ""},
+		{"reset usage", http.MethodPost, "/admin/api/usage/reset", `{"key_ids":[1]}`},
+		{"sync usage", http.MethodPost, "/admin/api/usage/sync", ""},
+		{"update settings", http.MethodPut, "/admin/api/settings", `{"key_strategy":"weighted"}`},
+		{"batch action", http.MethodPost, "/admin/api/keys/batch/action", `{"ids":[1],"action":"disable"}`},
+		{"batch test", http.MethodPost, "/admin/api/keys/batch/test", `{"ids":[1]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			service.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestAdminKeyCRUD(t *testing.T) {
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
@@ -330,22 +369,8 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 		t.Fatalf("key page status = %d", keyPage.Code)
 	}
 	keyBody := keyPage.Body.String()
-	if !strings.Contains(keyBody, "秘钥池管理") || !strings.Contains(keyBody, "运行日志") {
-		t.Fatalf("key page missing navigation: %s", keyBody)
-	}
-	if strings.Contains(keyBody, "<h2>最近错误</h2>") || strings.Contains(keyBody, "/api/logs") {
-		t.Fatalf("key page still contains logs section or loading: %s", keyBody)
-	}
-	if !strings.Contains(keyBody, "drawerShade") || !strings.Contains(keyBody, "openKeyDrawer") {
-		t.Fatalf("key page missing drawer editing: %s", keyBody)
-	}
-	for _, fragment := range []string{"keyFilter", "usageRequests", "usageKeys", "本月清零", "官网费用"} {
-		if !strings.Contains(keyBody, fragment) {
-			t.Fatalf("key page missing usage/filter feature %q", fragment)
-		}
-	}
-	if !strings.Contains(keyBody, `class="authPending"`) || !strings.Contains(keyBody, "正在验证登录状态") {
-		t.Fatalf("key page missing auth transition state: %s", keyBody)
+	if !strings.Contains(keyBody, "管理员秘钥") || strings.Contains(keyBody, "秘钥池管理") || strings.Contains(keyBody, "drawerShade") {
+		t.Fatalf("unauthorized key page exposed management UI: %s", keyBody)
 	}
 
 	logsPage := httptest.NewRecorder()
@@ -354,11 +379,8 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 		t.Fatalf("logs page status = %d", logsPage.Code)
 	}
 	logsBody := logsPage.Body.String()
-	if !strings.Contains(logsBody, "运行日志") || !strings.Contains(logsBody, "loadLogs") {
-		t.Fatalf("logs page missing log content: %s", logsBody)
-	}
-	if !strings.Contains(logsBody, `class="authPending"`) || !strings.Contains(logsBody, "正在验证登录状态") {
-		t.Fatalf("logs page missing auth transition state: %s", logsBody)
+	if !strings.Contains(logsBody, "管理员秘钥") || strings.Contains(logsBody, "运行日志") || strings.Contains(logsBody, "loadLogs") {
+		t.Fatalf("unauthorized logs page exposed management UI: %s", logsBody)
 	}
 
 	unauthorizedLogs := httptest.NewRecorder()
@@ -374,9 +396,27 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	if login.Code != http.StatusOK {
 		t.Fatalf("login status = %d, body = %s", login.Code, login.Body.String())
 	}
+	cookie := login.Result().Cookies()[0]
+
+	authorizedKeyPage := httptest.NewRecorder()
+	authorizedKeyRequest := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	authorizedKeyRequest.AddCookie(cookie)
+	service.ServeHTTP(authorizedKeyPage, authorizedKeyRequest)
+	if authorizedKeyPage.Code != http.StatusOK || !strings.Contains(authorizedKeyPage.Body.String(), "秘钥池管理") || !strings.Contains(authorizedKeyPage.Body.String(), "drawerShade") {
+		t.Fatalf("authorized key page missing management UI: %d/%s", authorizedKeyPage.Code, authorizedKeyPage.Body.String())
+	}
+
+	authorizedLogsPage := httptest.NewRecorder()
+	authorizedLogsRequestPage := httptest.NewRequest(http.MethodGet, "/admin/logs", nil)
+	authorizedLogsRequestPage.AddCookie(cookie)
+	service.ServeHTTP(authorizedLogsPage, authorizedLogsRequestPage)
+	if authorizedLogsPage.Code != http.StatusOK || !strings.Contains(authorizedLogsPage.Body.String(), "运行日志") || !strings.Contains(authorizedLogsPage.Body.String(), "loadLogs") {
+		t.Fatalf("authorized logs page missing log content: %d/%s", authorizedLogsPage.Code, authorizedLogsPage.Body.String())
+	}
+
 	authorizedLogs := httptest.NewRecorder()
 	authorizedLogsRequest := httptest.NewRequest(http.MethodGet, "/admin/api/logs", nil)
-	authorizedLogsRequest.AddCookie(login.Result().Cookies()[0])
+	authorizedLogsRequest.AddCookie(cookie)
 	service.ServeHTTP(authorizedLogs, authorizedLogsRequest)
 	if authorizedLogs.Code != http.StatusOK {
 		t.Fatalf("authorized logs status = %d, body = %s", authorizedLogs.Code, authorizedLogs.Body.String())
@@ -529,8 +569,8 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 	})
 	page := httptest.NewRecorder()
 	service.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/admin/usage", nil))
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "每月第几日") || !strings.Contains(page.Body.String(), "清零选中") {
-		t.Fatalf("usage page status/body = %d/%s", page.Code, page.Body.String())
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "管理员秘钥") || strings.Contains(page.Body.String(), "每月第几日") {
+		t.Fatalf("unauthorized usage page exposed management UI: %d/%s", page.Code, page.Body.String())
 	}
 	login := httptest.NewRecorder()
 	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/api/login", strings.NewReader(`{"api_key":"admin-secret"}`))
@@ -539,6 +579,13 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 		t.Fatalf("login status = %d", login.Code)
 	}
 	cookie := login.Result().Cookies()[0]
+	authorizedPage := httptest.NewRecorder()
+	authorizedPageRequest := httptest.NewRequest(http.MethodGet, "/admin/usage", nil)
+	authorizedPageRequest.AddCookie(cookie)
+	service.ServeHTTP(authorizedPage, authorizedPageRequest)
+	if authorizedPage.Code != http.StatusOK || !strings.Contains(authorizedPage.Body.String(), "每月第几日") || !strings.Contains(authorizedPage.Body.String(), "清零选中") {
+		t.Fatalf("authorized usage page missing content: %d/%s", authorizedPage.Code, authorizedPage.Body.String())
+	}
 	usage := httptest.NewRecorder()
 	usageRequest := httptest.NewRequest(http.MethodGet, "/admin/api/usage", nil)
 	usageRequest.AddCookie(cookie)
