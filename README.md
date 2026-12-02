@@ -27,7 +27,7 @@ go run ./cmd -config config.yaml
 
 在管理页「运行日志 → 请求计费」可按请求 ID 对照错误记录，查看已入账请求的 Token、本地估算金额或未计价原因。此处与用量页读取同一份 SQLite 账本，不会重复计费。入账成功后，`openai-proxy.log` 和 stderr 也会输出 `msg="request billing recorded"`：`pricing_status=priced` 时有 `estimated_nano_usd`（十亿分之一美元），否则只记录原因，不把未知金额记为零。历史明细可在页面查看，文件日志不追补；报表汇总以 SQLite 为准。
 
-失败请求的本地估算为 `$0.00`，计入「已计价」。升级后，账本中原标记为「非成功响应」的 HTTP 失败明细会自动改为零元，并同步更正当前周期的已计价笔数；成功但缺少用量或费率的请求仍为「未计价」。遇到 `codex_byok_restricted_by_api_credit_promo` 时，管理页显示中文原因和处理步骤，错误详情保留上游原文。代理不会改写客户端的请求提示词或上游 HTTP 错误正文。
+失败请求的本地估算为 `$0.00`，计入「已计价」。升级后，账本中原标记为「非成功响应」的 HTTP 失败明细会自动改为零元，并同步更正当前周期的已计价笔数；成功但缺少用量或费率的请求仍为「未计价」。遇到 `codex_byok_restricted_by_api_credit_promo` 时，管理页提示「当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。」，错误详情保留上游原文。代理不会改写客户端的请求提示词或上游 HTTP 错误正文。
 
 图片生成等长耗时请求默认允许等待 30 分钟，包括服务端写响应、上游整体请求和等待上游首字节的时间。需要更长时间时，可在 `upstream` 中设置 `request_timeout`、`response_header_timeout`，并同步增大 `server.write_timeout`。
 

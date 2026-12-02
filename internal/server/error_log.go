@@ -20,7 +20,7 @@ func upstreamErrorHint(message string) string {
 		code = payload.Error.Code
 	}
 	if code == "codex_byok_restricted_by_api_credit_promo" {
-		return "当前组织已启用 ChatGPT 订阅的每月 API 赠送额度，无法使用 API Key 调用 Codex。请联系组织所有者，在 OpenAI 平台的「组织设置 → 账单概览」中取消该权益后再试。"
+		return "当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。"
 	}
 	return ""
 }
