@@ -26,7 +26,7 @@ func upstreamErrorHint(message string) string {
 		}
 	}
 	if code == codexRestrictionCode || strings.Contains(strings.ToLower(message), "this organization cannot be used for codex usage because it is enrolled in the monthly api credits benefit with chatgpt subscriptions") {
-		return "当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。"
+		return "当前密钥暂时无法用于 Codex 客户端。建议试试 CC GUI。如需帮助，请联系管理员。"
 	}
 	return ""
 }

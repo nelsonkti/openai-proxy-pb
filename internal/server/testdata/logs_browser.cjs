@@ -32,8 +32,8 @@ const assert=require('node:assert/strict');
     await page.click('#clearErrors');await page.route('**/api/logs',route=>route.fulfill({status:500,body:'{}'}));await page.click('#errorRefresh');await visible('#errorRetry');assert.equal(await page.locator('#logs tr').count(),20);
     await page.unroute('**/api/logs');await page.route('**/api/logs',route=>route.fulfill({json:[]}));await page.click('#errorRetry');await waitText('#errorNotice','当前没有错误记录');
     await page.setViewportSize({width:390,height:800});await page.click('#billingTab');await waitText('#ledgerPager','共 53 条');assert.equal(await page.locator('#ledgerPager input').isHidden(),true);
-    await page.unroute('**/api/logs');await open('logs?tab=errors');await page.fill('#query','客户端');await waitText('#errorPager','共 1 条');await waitText('#logs','当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。');
-    await page.locator('#logs button').click();await waitText('#detailFields','codex_byok_restricted_by_api_credit_promo');await waitText('#detailFields','当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。');
+    await page.unroute('**/api/logs');await open('logs?tab=errors');await page.fill('#query','客户端');await waitText('#errorPager','共 1 条');await waitText('#logs','当前密钥暂时无法用于 Codex 客户端。建议试试 CC GUI。如需帮助，请联系管理员。');
+    await page.locator('#logs button').click();await waitText('#detailFields','codex_byok_restricted_by_api_credit_promo');await waitText('#detailFields','当前密钥暂时无法用于 Codex 客户端。建议试试 CC GUI。如需帮助，请联系管理员。');
     await page.click('#detailRelated');await waitText('#ledgerSummary','匹配 1 笔 · 已计价 1 笔 · 未计价 0 笔');await waitText('#ledgerRows','$0.00');
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}

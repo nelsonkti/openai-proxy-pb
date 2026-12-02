@@ -132,7 +132,7 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 			if writer.Code != 200 || json.Unmarshal(writer.Body.Bytes(), &result) != nil || result.Mode != mode || result.OK != (mode == "visibility" || id == 1) {
 				t.Fatal(writer.Code, writer.Body.String())
 			}
-			if !result.OK && result.Response != "当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。" {
+			if !result.OK && result.Response != "当前密钥暂时无法用于 Codex 客户端。建议试试 CC GUI。如需帮助，请联系管理员。" {
 				t.Fatal(result.Response)
 			}
 		}
@@ -147,7 +147,7 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 		t.Fatal(events, err)
 	}
 	for _, event := range events {
-		if event.KeyID != 7 || event.KeyName != "promo" || event.Model != "test" || event.Status != 400 || !strings.Contains(event.Message, restricted) || strings.Contains(event.Message, blockedKey) || event.Hint != "当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。" {
+		if event.KeyID != 7 || event.KeyName != "promo" || event.Model != "test" || event.Status != 400 || !strings.Contains(event.Message, restricted) || strings.Contains(event.Message, blockedKey) || event.Hint != "当前密钥暂时无法用于 Codex 客户端。建议试试 CC GUI。如需帮助，请联系管理员。" {
 			t.Fatal(event)
 		}
 	}
