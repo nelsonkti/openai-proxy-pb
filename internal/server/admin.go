@@ -240,6 +240,8 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.handleAdminKeyBatchAction(writer, request)
 	case relative == "/api/keys/batch/test" && request.Method == http.MethodPost:
 		s.handleAdminKeyBatchTest(writer, request)
+	case strings.HasPrefix(relative, "/api/keys/") && strings.HasSuffix(relative, "/proxy") && request.Method == http.MethodGet:
+		s.writeAdminKeyProxy(writer, strings.TrimSuffix(strings.TrimPrefix(relative, "/api/keys/"), "/proxy"))
 	case strings.HasPrefix(relative, "/api/keys/") && strings.HasSuffix(relative, "/models") && request.Method == http.MethodGet:
 		s.handleAdminKeyModels(writer, strings.TrimSuffix(strings.TrimPrefix(relative, "/api/keys/"), "/models"), request)
 	case strings.HasPrefix(relative, "/api/keys/") && request.Method == http.MethodPut:
@@ -370,12 +372,10 @@ type adminKeyPayload struct {
 	UsageResetDay int      `json:"usage_reset_day"`
 	Models        []string `json:"models"`
 	UpstreamKey   string   `json:"upstream_key"`
-	Proxy         string   `json:"proxy"`
-	Proxies       []string `json:"proxies"`
-	Strategy      string   `json:"strategy"`
-	Weight        int      `json:"weight"`
-	ProxyChanged  bool     `json:"proxy_changed"`
-	Enabled       *bool    `json:"enabled"`
+	proxyEditor
+	Weight       int   `json:"weight"`
+	ProxyChanged bool  `json:"proxy_changed"`
+	Enabled      *bool `json:"enabled"`
 }
 
 func (s *Server) handleAdminSettingsUpdate(writer http.ResponseWriter, request *http.Request) {
@@ -559,9 +559,9 @@ func (s *Server) handleAdminKeyUpdate(writer http.ResponseWriter, value string, 
 				cfg.Keys[index].UpstreamKey = strings.TrimSpace(payload.UpstreamKey)
 			}
 			if payload.ProxyChanged {
-				cfg.Keys[index].Proxy = strings.TrimSpace(payload.Proxy)
-				cfg.Keys[index].Proxies = append([]string(nil), payload.Proxies...)
-				cfg.Keys[index].Strategy = strings.TrimSpace(payload.Strategy)
+				if err := payload.proxyEditor.apply(&cfg.Keys[index]); err != nil {
+					return err
+				}
 			}
 			if payload.Weight > 0 {
 				cfg.Keys[index].Weight = payload.Weight
