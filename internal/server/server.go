@@ -197,6 +197,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 	s.configMu.RLock()
 	route, ok := s.routes[key]
+	chatPath := request.Method == http.MethodPost && strings.TrimSuffix(request.URL.Path, "/") == "/v1/chat/completions"
+	bridgeChat := chatPath && s.config.Upstream.ChatProtocol == "responses"
 	maxBodyBytes := int64(s.config.Server.MaxBodyBytes)
 	s.configMu.RUnlock()
 	if !ok {
@@ -216,15 +218,30 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	stream := isStreaming(body)
 	model, tier := requestModelAndTier(request.URL.Path, body)
+	upstreamPath, headers := request.URL.RequestURI(), request.Header
+	var includeUsage bool
+	if bridgeChat {
+		body, includeUsage, err = chatRequest(body)
+		if err != nil {
+			s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: 400, Message: err.Error()})
+			writeAPIError(writer, 400, "invalid_request_error", err.Error(), nil)
+			return
+		}
+		upstreamPath = "/v1/responses"
+		if request.URL.RawQuery != "" {
+			upstreamPath += "?" + request.URL.RawQuery
+		}
+		headers = headers.Clone()
+		headers.Set("Content-Type", "application/json")
+	} else if stream && chatPath {
+		body = requestStreamUsage(body)
+	}
 	var response *http.Response
 	var upstreamKeyID int
 	if stream {
-		if request.Method == http.MethodPost && strings.TrimSuffix(request.URL.Path, "/") == "/v1/chat/completions" {
-			body = requestStreamUsage(body)
-		}
-		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
+		response, upstreamKeyID, err = route.pool.ForwardWithoutRetryWithKeyForModel(request.Context(), request.Method, upstreamPath, headers, body, model)
 	} else {
-		response, upstreamKeyID, err = route.pool.ForwardWithKeyForModel(request.Context(), request.Method, request.URL.RequestURI(), request.Header, body, model)
+		response, upstreamKeyID, err = route.pool.ForwardWithKeyForModel(request.Context(), request.Method, upstreamPath, headers, body, model)
 	}
 	if err != nil {
 		s.logger.Error("upstream request failed", "request_id", requestID, "key", maskKey(key), "error", err)
@@ -250,7 +267,6 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: response.StatusCode, Message: details})
 	}
 	copyResponseHeaders(writer.Header(), response.Header)
-	writer.WriteHeader(response.StatusCode)
 	var reader io.Reader = response.Body
 	eventStream := isEventStream(response.Header.Get("Content-Type"))
 	if upstreamKeyID != 0 {
@@ -261,6 +277,33 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		}
 		defer s.recordBilling(request.Context(), upstreamKeyID, capture)
 	}
+	if bridgeChat && response.StatusCode >= 200 && response.StatusCode < 300 {
+		for _, header := range []string{"Content-Encoding", "ETag", "Digest", "Content-MD5"} {
+			writer.Header().Del(header)
+		}
+		if stream != eventStream {
+			err = fmt.Errorf("unexpected upstream content type for requested stream mode")
+		} else if stream {
+			writer.Header().Set("Content-Type", "text/event-stream")
+			err = convertChatStream(writer, reader, includeUsage)
+		} else {
+			var result jsonObject
+			result, err = convertChatResult(reader)
+			if err == nil {
+				writeJSON(writer, response.StatusCode, result)
+			}
+		}
+		if err != nil && request.Context().Err() == nil {
+			s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: 502, Message: err.Error()})
+			if responseWriter.wroteHeaders {
+				_ = chatEvent(writer, jsonObject{"error": jsonObject{"type": "upstream_error", "message": err.Error()}})
+			} else {
+				writeAPIError(writer, 502, "upstream_error", err.Error(), nil)
+			}
+		}
+		return
+	}
+	writer.WriteHeader(response.StatusCode)
 	if stream || eventStream {
 		flushResponse(writer, reader)
 		return

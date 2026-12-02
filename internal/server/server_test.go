@@ -19,6 +19,7 @@ func newTestServer(t *testing.T, upstream http.Handler) *Server {
 	t.Cleanup(upstreamServer.Close)
 	cfg := config.Config{
 		Upstream: config.UpstreamConfig{
+			ChatProtocol:          "chat",
 			BaseURL:               upstreamServer.URL,
 			ConnectTimeout:        config.Duration(time.Second),
 			RequestTimeout:        config.Duration(5 * time.Second),
@@ -446,7 +447,7 @@ func TestUsageStatsTrackUpstreamResponseAndReset(t *testing.T) {
 	defer upstreamServer.Close()
 	service := newTestServerWithConfig(t, upstreamServer, config.Config{
 		Admin:    config.AdminConfig{Enabled: true, Path: "/admin", APIKey: "admin-secret"},
-		Upstream: config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Upstream: config.UpstreamConfig{ChatProtocol: "chat", BaseURL: upstreamServer.URL},
 		Keys:     []config.KeyConfig{{ID: 4, Name: "主账号", Key: "client", UpstreamKey: "upstream"}},
 	})
 
@@ -635,7 +636,7 @@ func TestServeHTTPRoutesByModelBeforeWeight(t *testing.T) {
 	defer upstreamServer.Close()
 	service := newTestServerWithConfig(t, upstreamServer, config.Config{
 		KeyStrategy: "weighted",
-		Upstream:    config.UpstreamConfig{BaseURL: upstreamServer.URL},
+		Upstream:    config.UpstreamConfig{ChatProtocol: "chat", BaseURL: upstreamServer.URL},
 		Keys: []config.KeyConfig{
 			{ID: 1, Key: "client", UpstreamKey: "image-key", Models: []string{"gpt-image-*"}, Weight: 100},
 			{ID: 2, Key: "client", UpstreamKey: "text-key", Models: []string{"gpt-4o*"}, Weight: 1},

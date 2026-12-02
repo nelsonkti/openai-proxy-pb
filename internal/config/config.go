@@ -120,6 +120,7 @@ type LoggingConfig struct {
 }
 
 type UpstreamConfig struct {
+	ChatProtocol          string   `yaml:"chat_protocol,omitempty"`
 	BaseURL               string   `yaml:"base_url"`
 	ConnectTimeout        Duration `yaml:"connect_timeout"`
 	RequestTimeout        Duration `yaml:"request_timeout"`
@@ -209,6 +210,12 @@ func (c Config) Save(path string) error {
 }
 
 func (c *Config) SetDefaultsAndValidate() error {
+	if c.Upstream.ChatProtocol == "" {
+		c.Upstream.ChatProtocol = "responses"
+	}
+	if c.Upstream.ChatProtocol != "responses" && c.Upstream.ChatProtocol != "chat" {
+		return fmt.Errorf("upstream.chat_protocol must be responses or chat")
+	}
 	c.ProjectKey = strings.TrimSpace(c.ProjectKey)
 	if c.ProjectKey == "" {
 		for _, key := range c.Keys {

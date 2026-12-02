@@ -31,6 +31,20 @@ go run ./cmd -config config.yaml
 
 ## 调用
 
+### Chat 客户端使用 Responses 上游
+
+默认情况下，客户端仍然 `POST /v1/chat/completions`，读取 `choices[0].message` 或流式 `choices[0].delta`；代理只向上游 `POST /v1/responses`，不会在出错后改走另一种协议再次生成。直接调用 `/v1/responses` 不做转换。若上游仅支持原生 Chat 或依赖下面未实现的 Chat 特性，可设置 `upstream.chat_protocol: chat` 并重启，恢复原样转发。
+
+| Chat 参数 | 向上游发送 |
+| --- | --- |
+| `max_tokens` **或** `max_completion_tokens` | `max_output_tokens`，指定至少 16 的整数；同时传两个会返回 400 |
+| `messages` | `input`，保留 system / developer / user / assistant 的顺序；支持文本及用户 `image_url` 图片输入 |
+| 函数 `tools`、指定函数的 `tool_choice` | 转换为 Responses 的扁平函数格式；历史 `tool_calls` 和 `role: tool` 通过 `call_id` 匹配 |
+| `response_format`、`verbosity`、`reasoning_effort` | 分别转换为 `text.format`、`text.verbosity`、`reasoning.effort` |
+| `stream_options.include_usage` | 不转发该 Chat 字段。仅显式为 `true` 时向客户端返回额外的空 `choices` 用量分片；本地始终从原始上游响应记账 |
+
+未显式设置 `store` 时代理发送 `false`。`temperature`、`top_p` 等同名参数原样传递，仍须模型本身支持。多候选 `n>1`、非空停止序列、音频、旧版 `functions/function_call` 等未实现的选项会明确返回 400，不静默丢弃。上游正常结束时 SSE 返回 `[DONE]`；中途出错不会伪造成功的结束标记。兼容转换的单个 JSON 响应或单个 SSE 事件上限为 32 MiB。
+
 用量页的请求和 Token 数以 `k`（千）、`M`（百万）、`亿`、`万亿` 缩写，悬停可查看原值。费用分为两种口径：
 
 - **本地 Token 估算**：无需官方 Key ID，也不用同步账单。每个收到上游响应的请求按本地 Key 记入 SQLite 的 `request_ledger`，与周期汇总在同一笔事务内提交。记录请求编号、完成时间、请求模型与返回模型、HTTP 状态、Token 明细、当次费率与金额，不保存提示词、回复或秘钥。历史明细统一在「运行日志 → 请求计费」中分页查看，清零只清除当前周期汇总。
@@ -50,7 +64,7 @@ go run ./cmd -config config.yaml
 
 用量保存在配置文件旁的 SQLite 数据库（默认 `config.yaml.usage.db`）。第一次启动新版服务会自动导入同路径的 `.usage.json` 旧统计，保留原文件。配置文件所在目录须可写；容器部署时应持久挂载整个目录。
 
-收到上游响应的请求在转发结束时按 Key 记一次，请求数与上游报告的 Token 在同一事务中累加；不保存提示词、回复或图片。流式聊天默认补充 `stream_options.include_usage: true`，显式设为 `false` 则保留客户端选择。如果上游没有返回 `usage`（如模型列表、错误响应或流在用量事件前中断），只记请求，不估算 Token。旧记录中未采集的 Token 无法从请求次数还原。
+收到上游响应的请求在转发结束时按 Key 记一次，请求数与上游报告的 Token 在同一事务中累加；不保存提示词、回复或图片。仅在原生 `chat` 直通模式下，流式聊天沿用旧行为：默认补充 `stream_options.include_usage: true`，显式 `false` 则保留。如果上游没有返回 `usage`（如模型列表、错误响应或流在用量事件前中断），只记请求，不估算 Token。旧记录中未采集的 Token 无法从请求次数还原。
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \\

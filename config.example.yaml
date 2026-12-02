@@ -1,5 +1,9 @@
 # 默认上游为 https://api.openai.com。
 # max_files 是日志总文件数，包含当前日志文件；单个日志文件默认超过 100MB 后自动轮转。
+upstream:
+  # Chat 客户端协议不变。仅对只支持原生 Chat 的上游改为 chat。
+  chat_protocol: responses
+
 server:
   host: "0.0.0.0"
   port: 8080
