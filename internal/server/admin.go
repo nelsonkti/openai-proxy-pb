@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -866,11 +867,13 @@ func responseErrorDetails(response *http.Response) string {
 		return "upstream error"
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(body), response.Body), response.Body}
 	if err != nil {
 		return fmt.Sprintf("upstream status %d", response.StatusCode)
 	}
-	_ = response.Body.Close()
-	response.Body = io.NopCloser(strings.NewReader(string(body)))
 	var payload struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -879,6 +882,9 @@ func responseErrorDetails(response *http.Response) string {
 	}
 	if json.Unmarshal(body, &payload) == nil && (payload.Error.Code != "" || payload.Error.Message != "") {
 		return strings.TrimSpace(strings.Join([]string{payload.Error.Code, payload.Error.Message}, ": "))
+	}
+	if raw := strings.TrimSpace(string(body)); upstreamErrorHint(raw) != "" {
+		return raw
 	}
 	return fmt.Sprintf("upstream status %d", response.StatusCode)
 }

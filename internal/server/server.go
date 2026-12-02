@@ -265,9 +265,13 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	var errorHint string
 	if response.StatusCode >= 400 {
 		details := responseErrorDetails(response)
 		logFailure(response.StatusCode, details)
+		if response.StatusCode == http.StatusBadRequest {
+			errorHint = upstreamErrorHint(details)
+		}
 	}
 	copyResponseHeaders(writer.Header(), response.Header)
 	var reader io.Reader = response.Body
@@ -280,6 +284,13 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			reader = io.TeeReader(reader, &capture)
 		}
 		defer s.recordBilling(request.Context(), upstreamKeyID, &capture)
+	}
+	if errorHint != "" {
+		for _, header := range []string{"Content-Encoding", "ETag", "Digest", "Content-MD5", "Content-Range"} {
+			writer.Header().Del(header)
+		}
+		writeAPIError(writer, response.StatusCode, "invalid_request_error", errorHint, codexRestrictionCode)
+		return
 	}
 	if bridgeChat && response.StatusCode >= 200 && response.StatusCode < 300 {
 		for _, header := range []string{"Content-Encoding", "ETag", "Digest", "Content-MD5"} {

@@ -45,6 +45,45 @@ func TestErrorLogSurvivesRestartAndReset(t *testing.T) {
 	}
 }
 
+func TestDownstreamCodexRestrictionWithoutCode(t *testing.T) {
+	const english = "This organization cannot be used for Codex usage because it is enrolled in the monthly API Credits benefit with ChatGPT subscriptions. To enable Codex usage, an Organization Owner must cancel the benefit on https://billing.example.test/private."
+	for _, tc := range []struct {
+		name, path, body string
+		translate        bool
+	}{
+		{"responses", "/v1/responses", `{"error":{"message":"` + english + `"}}`, true},
+		{"chat", "/v1/chat/completions", "status_code=400, " + english, true},
+		{"ordinary", "/v1/responses", `{"error":{"message":"Invalid input"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.WriteHeader(400)
+				io.WriteString(writer, tc.body)
+			}))
+			request := httptest.NewRequest("POST", tc.path, strings.NewReader(`{"model":"test","stream":true}`))
+			request.Header.Set("Authorization", "Bearer client")
+			writer := httptest.NewRecorder()
+			service.ServeHTTP(writer, request)
+			body := writer.Body.String()
+			if writer.Code != 400 {
+				t.Fatal(writer.Code)
+			}
+			if !tc.translate {
+				if body != tc.body {
+					t.Fatal(body)
+				}
+				return
+			}
+			var result struct {
+				Error struct{ Code, Message string }
+			}
+			if json.Unmarshal(writer.Body.Bytes(), &result) != nil || result.Error.Code != codexRestrictionCode || result.Error.Message != upstreamErrorHint(codexRestrictionCode) || strings.Contains(body, "billing.example.test") || strings.Contains(body, "This organization") {
+				t.Fatal(body)
+			}
+		})
+	}
+}
+
 func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 	const restricted = "codex_byok_restricted_by_api_credit_promo"
 	const blockedKey = "sk-demo-restricted-1234"
@@ -99,7 +138,7 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 		}
 	}
 	failed := post("/v1/responses", `{"model":"test","input":"hi"}`, false)
-	if failed.Code != 400 || !strings.Contains(failed.Body.String(), "example redaction") {
+	if failed.Code != 400 || strings.Contains(failed.Body.String(), "example redaction") || !strings.Contains(failed.Body.String(), upstreamErrorHint(restricted)) {
 		t.Fatal(failed.Code)
 	}
 	requestID := failed.Header().Get("X-Request-ID")

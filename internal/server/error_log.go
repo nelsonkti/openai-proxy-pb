@@ -6,20 +6,26 @@ import (
 )
 
 const errorLogLimit = 200
+const codexRestrictionCode = "codex_byok_restricted_by_api_credit_promo"
 
 func upstreamErrorHint(message string) string {
 	message = strings.TrimSpace(strings.TrimPrefix(message, "admin key test: "))
 	code, _, _ := strings.Cut(message, ":")
 	if strings.HasPrefix(message, "{") {
 		var payload struct {
-			Error struct{ Code string } `json:"error"`
+			Error   struct{ Code, Message string } `json:"error"`
+			Message string                         `json:"message"`
 		}
 		if json.Unmarshal([]byte(message), &payload) != nil {
 			return ""
 		}
 		code = payload.Error.Code
+		message = payload.Error.Message
+		if message == "" {
+			message = payload.Message
+		}
 	}
-	if code == "codex_byok_restricted_by_api_credit_promo" {
+	if code == codexRestrictionCode || strings.Contains(strings.ToLower(message), "this organization cannot be used for codex usage because it is enrolled in the monthly api credits benefit with chatgpt subscriptions") {
 		return "当前密钥暂时无法用于 Codex 客户端。你可以换用支持 Codex Cli 或者CC GUI，或联系管理员获取帮助。"
 	}
 	return ""
