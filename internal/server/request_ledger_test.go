@@ -109,6 +109,37 @@ func TestDirectImageRequestUsesStandardInputRates(t *testing.T) {
 	}
 }
 
+func TestFailureOverridesReportedUsage(t *testing.T) {
+	const usage = `"usage":{"input_tokens":2,"output_tokens":1}`
+	for _, test := range []struct {
+		name, body string
+		status     int
+		stream     bool
+		want       int64
+	}{
+		{"upstream 500", `{` + usage + `}`, 500, false, 0},
+		{"failed generation", `{"status":"failed",` + usage + `}`, 200, false, 0},
+		{"failed event", "data: {" + usage + "}\n\ndata: {\"type\":\"response.failed\"}\n\n", 200, true, 0},
+		{"chat stream error", "data: {" + usage + "}\n\ndata: {\"error\":{\"message\":\"failed\"}}\n\n", 200, true, 0},
+		{"not a failure", `{"status":"incomplete","error":null,"output":[{"status":"failed"}],` + usage + `}`, 200, false, 900},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			capture := usageCapture{stream: test.stream, billing: billingRequest{Model: "gpt-4o-mini", Status: test.status}}
+			for _, value := range []byte(test.body) {
+				capture.Write([]byte{value})
+			}
+			prices, err := loadPriceTable("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			quote := prices.estimateTokens(capture.billing, capture.usage)
+			if capture.usage.TotalTokens != 3 || quote.reason != "priced" || quote.amount == nil || *quote.amount != test.want {
+				t.Fatal(capture.billing, quote)
+			}
+		})
+	}
+}
+
 func TestBillingLogMatchesCommittedLedger(t *testing.T) {
 	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
 	var output bytes.Buffer
@@ -181,6 +212,73 @@ func TestMigrateOldLedgerAndRollback(t *testing.T) {
 	snapshot := mustUsage(t, tracker)
 	if snapshot.Total.Requests != 6 || snapshot.Total.TotalTokens != 53 || snapshot.LocalEstimate != (localEstimate{NanoUSD: 900, Priced: 1}) {
 		t.Fatal(snapshot)
+	}
+}
+
+func TestMigrateFailedRequestPrices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	open := func() *usageTracker {
+		t.Helper()
+		tracker, err := newUsageTracker(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.setResetDays([]config.KeyConfig{{ID: 1}, {ID: 2}}); err != nil {
+			t.Fatal(err)
+		}
+		return tracker
+	}
+	tracker := open()
+	record := func(keyID, status int, priced bool) {
+		t.Helper()
+		if _, err := tracker.record(keyID, tokenUsage{2, 1, 3}, billingRequest{Status: status, Model: "gpt-4o-mini", HasUsage: priced, HasBreakdown: priced}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, keyID := range []int{1, 2} {
+		record(keyID, 400, false)
+	}
+	if err := tracker.resetKeys(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, keyID := range []int{1, 2} {
+		record(keyID, 502, false)
+		record(keyID, 200, false)
+		record(keyID, 200, true)
+	}
+	_, err := tracker.db.Exec(`UPDATE request_ledger SET estimated_nano_usd=NULL,pricing_status='upstream_error' WHERE http_status>=400;
+		UPDATE key_usage SET priced_requests=1;
+		UPDATE key_usage SET ledger_floor=NULL WHERE key_id=2;
+		PRAGMA user_version=0`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		tracker = open()
+		snapshot := mustUsage(t, tracker)
+		for _, key := range []string{"1", "2"} {
+			if snapshot.Keys[key].Requests != 3 || snapshot.EstimatesByKey[key] != (localEstimate{Priced: 2, NanoUSD: 900}) {
+				t.Fatal(snapshot)
+			}
+		}
+		entries, err := tracker.recentRequests(0)
+		if err != nil || len(entries) != 8 {
+			t.Fatal(entries, err)
+		}
+		for _, entry := range entries {
+			if entry.Status >= 400 && (entry.Amount == nil || *entry.Amount != 0 || entry.Pricing != "priced") {
+				t.Fatal(entry)
+			}
+			if entry.Pricing == "no_usage" && entry.Amount != nil {
+				t.Fatal(entry)
+			}
+		}
+		if err := tracker.db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

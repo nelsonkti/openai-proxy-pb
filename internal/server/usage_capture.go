@@ -113,10 +113,19 @@ func (env *usageEnvelope) feed(data []byte, capture *usageCapture) {
 				if env.reading != "" {
 					var value string
 					if json.Unmarshal(env.value, &value) == nil && value != "" {
-						if env.reading == "model" {
+						switch env.reading {
+						case "model":
 							capture.billing.Model = value
-						} else {
+						case "service_tier":
 							capture.billing.Tier = value
+						case "status":
+							if value == "failed" || value == "cancelled" {
+								capture.billing.Failed = true
+							}
+						case "type":
+							if value == "response.failed" || value == "error" {
+								capture.billing.Failed = true
+							}
 						}
 					}
 					env.reading = ""
@@ -145,18 +154,29 @@ func (env *usageEnvelope) feed(data []byte, capture *usageCapture) {
 					env.field = "model"
 				case "service_tier":
 					env.field = "service_tier"
+				case "status":
+					env.field = "status"
+				case "error":
+					env.field = "error"
+				case "type":
+					if capture.stream && env.depth == 1 {
+						env.field = "type"
+					}
 				}
 			}
 			env.nameComplete = false
 			continue
 		case '"':
-			if env.field == "model" || env.field == "service_tier" {
+			if env.field == "model" || env.field == "service_tier" || env.field == "status" || env.field == "type" {
 				env.reading = env.field
 				env.value = append(env.value[:0], '"')
 			}
 			env.quoted = true
 			env.nameLen = 0
 		case '{', '[':
+			if ch == '{' && env.field == "error" {
+				capture.billing.Failed = true
+			}
 			env.depth++
 			if ch == '{' && env.field == "response" && env.depth == 2 {
 				env.response = true

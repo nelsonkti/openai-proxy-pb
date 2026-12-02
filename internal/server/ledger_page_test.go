@@ -15,6 +15,9 @@ func seedLedgerPage(t *testing.T, service *Server) {
 	t.Helper()
 	for number := 1; number <= 53; number++ {
 		request := billingRequest{ID: fmt.Sprintf("page-%02d", number), Model: "gpt-4o-mini", Status: 200, HasUsage: number > 4, HasBreakdown: true}
+		if number == 53 {
+			request.Status, request.HasUsage = 400, false
+		}
 		if _, err := service.usage.record(1, tokenUsage{}, request); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +118,11 @@ func TestRuntimeLogsBrowser(t *testing.T) {
 	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
 	seedLedgerPage(t, service)
 	for number := 0; number < 201; number++ {
-		service.recordError(errorEvent{RequestID: fmt.Sprintf("page-%02d", number), Status: 500, Path: "/v1/test", Message: "test error"})
+		event := errorEvent{RequestID: fmt.Sprintf("page-%02d", number), Status: 500, Path: "/v1/test", Message: "test error"}
+		if number == 53 {
+			event.Status, event.Message = 400, "codex_byok_restricted_by_api_credit_promo: upstream message"
+		}
+		service.recordError(event)
 	}
 	server := httptest.NewServer(service.Handler())
 	defer server.Close()

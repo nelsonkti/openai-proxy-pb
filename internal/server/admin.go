@@ -29,6 +29,7 @@ type errorEvent struct {
 	Path      string    `json:"path,omitempty"`
 	Status    int       `json:"status,omitempty"`
 	Message   string    `json:"message"`
+	Hint      string    `json:"hint,omitempty"`
 }
 
 const adminSessionCookie = "openai_proxy_admin"
@@ -786,8 +787,9 @@ func (s *Server) testAdminKey(ctx context.Context, id int, model, mode, requestI
 		}
 		defer response.Body.Close()
 		var bodyReader io.Reader = response.Body
+		var capture *usageCapture
 		if mode == "responses" {
-			capture := &usageCapture{billing: billingRequest{ID: requestID, RequestedModel: model, Model: model, Status: response.StatusCode}}
+			capture = &usageCapture{billing: billingRequest{ID: requestID, RequestedModel: model, Model: model, Status: response.StatusCode}}
 			if response.StatusCode < 300 {
 				bodyReader = io.TeeReader(bodyReader, capture)
 			}
@@ -795,6 +797,9 @@ func (s *Server) testAdminKey(ctx context.Context, id int, model, mode, requestI
 		}
 		body, readErr := io.ReadAll(io.LimitReader(bodyReader, 1<<20))
 		if readErr != nil {
+			if capture != nil {
+				capture.billing.Failed = true
+			}
 			logFailure(502, readErr.Error())
 			return nil, true, fmt.Errorf("failed to read probe response")
 		}
@@ -825,7 +830,13 @@ func (s *Server) testAdminKey(ctx context.Context, id int, model, mode, requestI
 			}
 		}
 		if !success {
+			if capture != nil {
+				capture.billing.Failed = true
+			}
 			logFailure(response.StatusCode, message)
+			if hint := upstreamErrorHint(string(body)); hint != "" {
+				message = hint
+			}
 		}
 		return map[string]any{"id": id, "ok": success, "status": response.StatusCode, "model": model, "mode": mode, "request_id": requestID, "response": message}, true, nil
 	}

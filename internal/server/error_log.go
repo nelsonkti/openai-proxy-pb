@@ -1,8 +1,29 @@
 package server
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 const errorLogLimit = 200
+
+func upstreamErrorHint(message string) string {
+	message = strings.TrimSpace(strings.TrimPrefix(message, "admin key test: "))
+	code, _, _ := strings.Cut(message, ":")
+	if strings.HasPrefix(message, "{") {
+		var payload struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		if json.Unmarshal([]byte(message), &payload) != nil {
+			return ""
+		}
+		code = payload.Error.Code
+	}
+	if code == "codex_byok_restricted_by_api_credit_promo" {
+		return "当前组织已启用 ChatGPT 订阅的每月 API 赠送额度，无法使用 API Key 调用 Codex。请联系组织所有者，在 OpenAI 平台的「组织设置 → 账单概览」中取消该权益后再试。"
+	}
+	return ""
+}
 
 func (tracker *usageTracker) appendError(event errorEvent) error {
 	data, err := json.Marshal(event)
@@ -39,6 +60,7 @@ func (tracker *usageTracker) listErrors() ([]errorEvent, error) {
 		if err := json.Unmarshal(data, &event); err != nil {
 			return nil, err
 		}
+		event.Hint = upstreamErrorHint(event.Message)
 		events = append(events, event)
 	}
 	return events, rows.Err()

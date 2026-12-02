@@ -39,6 +39,7 @@ type usageDetails struct {
 type billingRequest struct {
 	ID, RequestedModel, Model, Tier    string
 	Status                             int
+	Failed                             bool
 	Details                            usageDetails
 	HasDetails, HasBreakdown, HasUsage bool
 	DirectImage                        bool
@@ -66,10 +67,10 @@ func (prices priceTable) publishedRates(model string) (string, tokenRates, bool)
 
 func (prices priceTable) estimateTokens(req billingRequest, usage tokenUsage) priceQuote {
 	unknown := func(reason string) priceQuote { return priceQuote{reason: reason} }
-	if req.Status < 200 || req.Status >= 300 {
-		return unknown("upstream_error")
+	if req.Failed || req.Status != 0 && (req.Status < 200 || req.Status >= 300) {
+		return priceQuote{amount: new(int64), reason: "priced"}
 	}
-	if !req.HasUsage {
+	if req.Status == 0 || !req.HasUsage {
 		return unknown("no_usage")
 	}
 	model, rates, ok := prices.publishedRates(req.Model)

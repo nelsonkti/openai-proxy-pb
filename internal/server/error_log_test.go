@@ -85,17 +85,21 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 		for _, mode := range []string{"visibility", "responses"} {
 			writer := post(fmt.Sprintf("/admin/api/keys/%d/test", id), fmt.Sprintf(`{"mode":%q,"model":"test"}`, mode), true)
 			var result struct {
-				OK     bool
-				Status int
-				Mode   string
+				OK       bool
+				Status   int
+				Mode     string
+				Response string
 			}
 			if writer.Code != 200 || json.Unmarshal(writer.Body.Bytes(), &result) != nil || result.Mode != mode || result.OK != (mode == "visibility" || id == 1) {
 				t.Fatal(writer.Code, writer.Body.String())
 			}
+			if !result.OK && !strings.Contains(result.Response, "取消该权益") {
+				t.Fatal(result.Response)
+			}
 		}
 	}
 	failed := post("/v1/responses", `{"model":"test","input":"hi"}`, false)
-	if failed.Code != 400 {
+	if failed.Code != 400 || !strings.Contains(failed.Body.String(), "example redaction") {
 		t.Fatal(failed.Code)
 	}
 	requestID := failed.Header().Get("X-Request-ID")
@@ -104,7 +108,7 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 		t.Fatal(events, err)
 	}
 	for _, event := range events {
-		if event.KeyID != 7 || event.KeyName != "promo" || event.Model != "test" || event.Status != 400 || !strings.Contains(event.Message, restricted) || strings.Contains(event.Message, blockedKey) {
+		if event.KeyID != 7 || event.KeyName != "promo" || event.Model != "test" || event.Status != 400 || !strings.Contains(event.Message, restricted) || strings.Contains(event.Message, blockedKey) || !strings.Contains(event.Hint, "组织所有者") {
 			t.Fatal(event)
 		}
 	}
@@ -114,6 +118,9 @@ func TestErrorKeyAttributionAndProbeScope(t *testing.T) {
 	entries, err := service.usage.recentRequests(0)
 	if err != nil || len(entries) != 3 || entries[0].RequestID != requestID || entries[0].KeyID != 7 {
 		t.Fatal(entries, err)
+	}
+	if entries[0].Pricing != "priced" || entries[0].Amount == nil || *entries[0].Amount != 0 || mustUsage(t, service.usage).EstimatesByKey["7"] != (localEstimate{Priced: 2}) {
+		t.Fatal(entries[0])
 	}
 	invalid := post("/v1/chat/completions", `{"model":"test","messages":[]}`, false)
 	events, err = service.usage.listErrors()

@@ -272,13 +272,14 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	copyResponseHeaders(writer.Header(), response.Header)
 	var reader io.Reader = response.Body
 	eventStream := isEventStream(response.Header.Get("Content-Type"))
+	var capture usageCapture
 	if upstreamKeyID != 0 {
-		capture := &usageCapture{stream: eventStream || stream && !strings.Contains(response.Header.Get("Content-Type"), "application/json")}
+		capture.stream = eventStream || stream && !strings.Contains(response.Header.Get("Content-Type"), "application/json")
 		capture.billing = billingRequest{ID: requestID, RequestedModel: model, Model: model, Status: response.StatusCode, Tier: tier, DirectImage: strings.HasPrefix(request.URL.Path, "/v1/images/")}
 		if response.StatusCode < 400 {
-			reader = io.TeeReader(reader, capture)
+			reader = io.TeeReader(reader, &capture)
 		}
-		defer s.recordBilling(request.Context(), upstreamKeyID, capture)
+		defer s.recordBilling(request.Context(), upstreamKeyID, &capture)
 	}
 	if bridgeChat && response.StatusCode >= 200 && response.StatusCode < 300 {
 		for _, header := range []string{"Content-Encoding", "ETag", "Digest", "Content-MD5"} {
@@ -296,11 +297,16 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 				writeJSON(writer, response.StatusCode, result)
 			}
 		}
-		if err != nil && request.Context().Err() == nil {
+		if err != nil {
+			capture.billing.Failed = true
+			if request.Context().Err() != nil {
+				return
+			}
 			logFailure(502, err.Error())
 			if responseWriter.wroteHeaders {
 				_ = chatEvent(writer, jsonObject{"error": jsonObject{"type": "upstream_error", "message": err.Error()}})
 			} else {
+				capture.billing.Status = http.StatusBadGateway
 				writeAPIError(writer, 502, "upstream_error", err.Error(), nil)
 			}
 		}
@@ -308,10 +314,12 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 	writer.WriteHeader(response.StatusCode)
 	if stream || eventStream {
-		flushResponse(writer, reader)
-		return
+		err = flushResponse(writer, reader)
+	} else {
+		_, err = io.Copy(writer, reader)
 	}
-	if _, err := io.Copy(writer, reader); err != nil {
+	if err != nil {
+		capture.billing.Failed = true
 		if request.Context().Err() != nil {
 			s.logger.Warn("client disconnected while copying response", "request_id", requestID, "error", request.Context().Err())
 		} else {
@@ -423,21 +431,24 @@ func isHopByHopHeader(header string) bool {
 	}
 }
 
-func flushResponse(writer http.ResponseWriter, reader io.Reader) {
+func flushResponse(writer http.ResponseWriter, reader io.Reader) error {
 	flusher, canFlush := writer.(http.Flusher)
 	buffer := make([]byte, 32*1024)
 	for {
 		count, err := reader.Read(buffer)
 		if count > 0 {
 			if _, writeErr := writer.Write(buffer[:count]); writeErr != nil {
-				return
+				return writeErr
 			}
 			if canFlush {
 				flusher.Flush()
 			}
 		}
+		if err == io.EOF {
+			return nil
+		}
 		if err != nil {
-			return
+			return err
 		}
 	}
 }

@@ -38,6 +38,28 @@ func initRequestLedger(tx *sql.Tx) error {
 		CREATE UNIQUE INDEX IF NOT EXISTS request_ledger_request_id ON request_ledger(request_id) WHERE request_id<>'';
 		CREATE INDEX IF NOT EXISTS request_ledger_time ON request_ledger(completed_at);
 		CREATE INDEX IF NOT EXISTS request_ledger_key_time ON request_ledger(key_id,completed_at)`)
+	if err != nil {
+		return err
+	}
+	return migrateFailedRequestPrices(tx)
+}
+
+func migrateFailedRequestPrices(tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version >= 1 {
+		return err
+	}
+	const failed = `pricing_status='upstream_error' AND estimated_nano_usd IS NULL AND http_status>0 AND http_status NOT BETWEEN 200 AND 299`
+	_, err := tx.Exec(`WITH period_rows AS (
+		SELECT ledger.key_id, ledger.http_status, ledger.pricing_status, ledger.estimated_nano_usd, usage.requests,
+			ROW_NUMBER() OVER (PARTITION BY ledger.key_id ORDER BY ledger.id DESC) AS newest
+		FROM request_ledger AS ledger JOIN key_usage AS usage USING(key_id)
+		WHERE usage.requests>0 AND ledger.id>COALESCE(usage.ledger_floor,0)
+	), corrections AS (
+		SELECT key_id,COUNT(*) AS count FROM period_rows WHERE newest<=requests AND ` + failed + ` GROUP BY key_id
+	) UPDATE key_usage SET priced_requests=priced_requests+corrections.count FROM corrections WHERE key_usage.key_id=corrections.key_id;
+	UPDATE request_ledger SET estimated_nano_usd=0,pricing_status='priced' WHERE ` + failed + `;
+	PRAGMA user_version=1`)
 	return err
 }
 
