@@ -22,12 +22,22 @@ func initRequestLedger(tx *sql.Tx) error {
 			return err
 		}
 	}
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('key_usage') WHERE name='ledger_floor')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE key_usage ADD COLUMN ledger_floor INTEGER`); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS request_ledger (
 		id INTEGER PRIMARY KEY, request_id TEXT NOT NULL, key_id INTEGER NOT NULL, completed_at INTEGER NOT NULL,
 		requested_model TEXT NOT NULL, model TEXT NOT NULL, service_tier TEXT NOT NULL, http_status INTEGER NOT NULL,
 		prompt INTEGER NOT NULL, completion INTEGER NOT NULL, total INTEGER NOT NULL, input_details TEXT NOT NULL,
 		rates_nano_usd_per_token TEXT, estimated_nano_usd INTEGER, pricing_status TEXT NOT NULL);
-		CREATE UNIQUE INDEX IF NOT EXISTS request_ledger_request_id ON request_ledger(request_id) WHERE request_id<>''`)
+		CREATE UNIQUE INDEX IF NOT EXISTS request_ledger_request_id ON request_ledger(request_id) WHERE request_id<>'';
+		CREATE INDEX IF NOT EXISTS request_ledger_time ON request_ledger(completed_at);
+		CREATE INDEX IF NOT EXISTS request_ledger_key_time ON request_ledger(key_id,completed_at)`)
 	return err
 }
 
@@ -62,14 +72,19 @@ type ledgerEntry struct {
 	Pricing string `json:"pricing_status"`
 }
 
+const ledgerSelect = `SELECT id,request_id,completed_at,key_id,model,http_status,prompt,completion,total,json_extract(input_details,'$.cached_tokens'),estimated_nano_usd,pricing_status FROM request_ledger`
+
 func (tracker *usageTracker) recentRequests(before int64) ([]ledgerEntry, error) {
-	query := `SELECT id,request_id,completed_at,key_id,model,http_status,prompt,completion,total,json_extract(input_details,'$.cached_tokens'),estimated_nano_usd,pricing_status FROM request_ledger`
+	query := ledgerSelect
 	var args []any
 	if before > 0 {
 		query += ` WHERE id<?`
 		args = append(args, before)
 	}
-	rows, err := tracker.db.Query(query+` ORDER BY id DESC LIMIT 50`, args...)
+	return readLedgerRows(tracker.db.Query(query+` ORDER BY id DESC LIMIT 50`, args...))
+}
+
+func readLedgerRows(rows *sql.Rows, err error) ([]ledgerEntry, error) {
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,7 @@ var adminUsagePage = `<!doctype html>
 <style>
 :root{font:14px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172033;background:#f5f7fb}*{box-sizing:border-box}body{margin:0}body.authPending #login,body.authPending #app{visibility:hidden}.authLoading{position:fixed;inset:0;display:grid;place-items:center;color:#667085}.card{background:#fff;border:1px solid #dfe5ef;border-radius:14px;padding:20px;margin-bottom:16px;box-shadow:0 2px 8px #1720330d}.center{max-width:420px;margin:10vh auto}h1,h2,p{margin-top:0}.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.toolbar h1,.toolbar h2{flex:1;margin:0}.muted{color:#667085}.error{color:#b42318}.hidden{display:none!important}.notice{padding:11px 13px;border-radius:8px;background:#eff6ff;color:#1d4ed8;margin:12px 0}.warning{background:#fff7ed;color:#9a3412}.nav{display:flex;gap:8px;align-items:center}.nav a{color:#2563eb;text-decoration:none;padding:7px 9px;border-radius:7px}.nav a.active{background:#eff6ff;font-weight:600}.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}.stat{border:1px solid #e5eaf2;border-radius:10px;padding:14px}.stat strong{display:block;font-size:22px;margin-top:5px}.tableWrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:1100px}th,td{border-bottom:1px solid #edf0f5;padding:12px 10px;text-align:left;vertical-align:top}th{font-size:12px;color:#667085;white-space:nowrap}button{border:0;border-radius:8px;padding:9px 13px;cursor:pointer;background:#2563eb;color:#fff;font:inherit}button.secondary{background:#64748b}button.danger{background:#b42318}button:disabled{opacity:.55;cursor:wait}.actions{display:flex;gap:6px;flex-wrap:wrap}.subline{font-size:12px;color:#667085;margin-top:4px}@media(max-width:900px){main{padding:10px}.stats{grid-template-columns:repeat(2,1fr)}.card{padding:16px}}
 .sectionHead,.resetBar,.billRow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.sectionHead h2,.sectionHead p,.resetBar p{margin:0}.sectionHead p{margin-top:4px}.billDetails{margin-top:14px;border:1px solid #dfe5ef;border-radius:9px}.billDetails summary{padding:12px 14px;cursor:pointer;color:#1d4ed8;font-weight:600}.billDetails summary strong{margin-left:8px;color:#172033}.billContent{padding:0 14px 12px}.billRows{max-height:20rem;overflow:auto}.billRow{padding:8px 0;border-top:1px solid #edf0f5;flex-wrap:nowrap}.billRow span{min-width:0;overflow-wrap:anywhere}.billRow b{white-space:nowrap;font-variant-numeric:tabular-nums}.resetBar{margin:12px 0;padding:10px 0;border-block:1px solid #edf0f5}.resetBar .actions{gap:8px}.resetBar button:disabled,button.resetOne:disabled{cursor:not-allowed}button.quietDanger{color:#a32519;background:#fff;border:1px solid #ebc3bd}summary:focus-visible,button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
-</style></head><body class="authPending"><div id="authLoading" class="authLoading">正在验证登录状态…</div><main>
+` + logsCSS + `</style></head><body class="authPending"><div id="authLoading" class="authLoading">正在验证登录状态…</div><main>
 <section id="login" class="card center"><h1>OpenAI Proxy</h1><p class="muted">登录后查看用量统计。</p><form onsubmit="login(event)"><input id="apiKey" type="password" autocomplete="current-password" required autofocus><button id="loginButton" type="submit">登录</button><p id="loginError" class="error"></p></form></section>
 <div id="app" class="hidden"><section class="card"><div class="toolbar"><h1>用量统计</h1><nav class="nav"><a id="keysLink" href="#">秘钥池</a><a class="active" href="#">用量统计</a><a id="logsLink" href="#">运行日志</a></nav><button class="secondary" onclick="logout()">退出登录</button></div><p class="muted">本地 Token 按每个 Key 的自定义周期统计；每月第几日 00:00（北京时间）自动开始新周期。官网费用仍按 OpenAI 官方自然月账单口径展示。</p></section>
 <section class="stats"><div class="stat"><span class="muted">请求次数</span><strong id="requests">0</strong></div><div class="stat"><span class="muted">总 Token</span><strong id="tokens">0</strong></div><div class="stat"><span class="muted">输入 Token</span><strong id="prompt">0</strong></div><div class="stat"><span class="muted">输出 Token</span><strong id="completion">0</strong></div><div class="stat"><span class="muted">本地估算费用（USD）</span><strong id="localCost">—</strong><div class="subline" id="coverage"></div></div></section>
@@ -15,7 +15,7 @@ var adminUsagePage = `<!doctype html>
 <div id="notice" class="notice hidden" role="status"></div></section>
 <section class="card"><div class="sectionHead"><h2>每个 Key 的统计</h2><span id="count" class="muted"></span></div><div class="resetBar"><p class="muted">清零只影响本地用量，不改变官网账单。</p><div class="actions"><button id="resetSelected" class="quietDanger" onclick="resetSelected()" disabled>清零选中</button><button id="resetAll" class="quietDanger" onclick="resetAll()" disabled>全部清零</button></div></div><div id="resetNotice" class="notice hidden" role="status"></div>
 <p id="estimateSummary"></p><div class="tableWrap"><table><thead><tr><th><input id="selectAll" aria-label="选择全部 Key" type="checkbox" onchange="toggleAll(this.checked)"></th><th>Key</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>总 Token</th><th>本地 Token 估算（USD）</th><th>清零日</th><th>当前周期</th><th>下次清零</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div></section>
-` + adminLedgerSection + `</div></main>
+<details class="card usageLedger" ontoggle="if(this.open&&!ledger.result)queryLedger()"><summary>逐笔请求与计费明细</summary>` + adminLedgerSection + `</details></div></main>
 <script>
 const base=window.location.pathname.replace(/\/usage\/?$/,''),$=id=>document.getElementById(id);$('keysLink').href=base||'/admin';$('logsLink').href=(base||'/admin')+'/logs';let latest=null,selected=new Set();
 async function api(path,opt={}){opt.credentials='same-origin';opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});const r=await fetch(base+path,opt);let data=null;try{data=await r.json()}catch(e){}if(!r.ok)throw new Error((r.status===401?'401 ':'')+(data&&data.error&&data.error.message||'请求失败（HTTP '+r.status+'）'));return data}
@@ -37,10 +37,13 @@ function compactCount(value){
 function countMarkup(value){return '<span title="'+exactCount.format(value||0)+'">'+compactCount(value)+'</span>'}
 function dt(v){if(!v)return '-';return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)).replace(/\//g,'-')}
 function esc(v){return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function estimateText(estimate,requests){
+function estimateMarkup(id,estimate,requests){
   const priced=estimate?.priced_requests||0,missing=(requests||0)-priced;
   const amount=money((estimate?.nano_usd||0)/1e9);
-  return missing>0?(priced?amount+' · ':'')+missing+' 笔未计价':amount;
+  if(missing<=0)return amount;
+  const scope=currentPeriodScope(id,latest),params=scope.params;params.set('period_key',id);
+  if(!scope.legacyWarning)params.set('expected',missing);else params.set('legacy','1');
+  return (priced?amount+' · ':'')+'<a href="'+esc(base+'/logs?'+params.toString())+'">'+missing+' 笔未计价</a>';
 }
 function renderPrices(prices){
   const rows=$('priceRows'),price=value=>value?money(value/1000):'—';rows.replaceChildren();
@@ -73,12 +76,12 @@ function render(data){
   $('syncButton').disabled=!billingConfigured||syncingCosts||resetting;
   if(latest.official_cost_error)notice('同步失败：'+latest.official_cost_error+(syncedAt?'。显示上次成功同步的账单。':''),true);
   const keys=window.keys||[];$('count').textContent=keys.length+' 个 Key';
-  $('estimateSummary').textContent=priced<requests?'未计价请求不计入金额。展开下方「逐笔请求与计费明细」可查看模型和原因；仅有历史汇总、没有逐笔明细的用量无法补算。':'按本地固定单价估算，无需绑定官方 Key。';
+  $('estimateSummary').textContent=priced<requests?'点击 Key 的「未计价」笔数，查看本周期的请求和原因；只有历史汇总的用量无法补算。':'按本地固定单价估算，无需绑定官方 Key。';
   renderBill(keys);
   $('rows').innerHTML=keys.length?keys.map(key=>{
     const id=String(key.id),usage=(latest.keys||{})[id]||{},period=(latest.key_periods||{})[id]||{};
     const counts=[usage.requests,usage.prompt_tokens,usage.completion_tokens,usage.total_tokens].map(value=>'<td>'+countMarkup(value)+'</td>').join('');
-    return '<tr><td><input type="checkbox" aria-label="选择 Key #'+key.id+'" '+(selected.has(key.id)?'checked':'')+' onchange="toggle('+key.id+',this.checked)"></td><td><strong>'+esc(key.name||'未命名 Key')+'</strong><div class="subline">'+esc(key.upstream_key||'')+'</div></td>'+counts+'<td>'+esc(estimateText(latest.estimates_by_key?.[id],usage.requests))+'</td><td>每月 '+(period.reset_day||key.usage_reset_day||1)+' 日</td><td>'+dt(period.period_start)+' 起</td><td>'+dt(period.next_reset_at)+'</td><td><button class="quietDanger resetOne" onclick="resetOne('+key.id+')">清零</button></td></tr>'
+    return '<tr><td><input type="checkbox" aria-label="选择 Key #'+key.id+'" '+(selected.has(key.id)?'checked':'')+' onchange="toggle('+key.id+',this.checked)"></td><td><strong>'+esc(key.name||'未命名 Key')+'</strong><div class="subline">'+esc(key.upstream_key||'')+'</div></td>'+counts+'<td>'+estimateMarkup(id,latest.estimates_by_key?.[id],usage.requests)+'</td><td>每月 '+(period.reset_day||key.usage_reset_day||1)+' 日</td><td>'+dt(period.period_start)+' 起</td><td>'+dt(period.next_reset_at)+'</td><td><button class="quietDanger resetOne" onclick="resetOne('+key.id+')">清零</button></td></tr>'
   }).join(''):'<tr><td colspan="11" class="muted">暂无 Key 统计</td></tr>';updateSelection()
 }
 function updateSelection(){

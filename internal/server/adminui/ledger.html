@@ -1,0 +1,15 @@
+<section id="requestLedger" class="card logPanel" aria-labelledby="ledgerTitle">
+  <div class="logHead"><div><h2 id="ledgerTitle">请求计费</h2><p class="muted">逐笔本地估算，未计价不代表免费。缓存 Token 已包含在输入中。</p></div><button type="button" id="ledgerRefresh">刷新</button></div>
+  <form id="ledgerFilters" class="logFilters">
+    <label>时间范围<select id="ledgerRange"><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="all">全部时间</option><option value="period">当前 Key 周期</option></select></label>
+    <label>本地 Key ID<input id="ledgerKey" type="number" min="1" step="1" placeholder="全部 Key"></label>
+    <label>计价状态<select id="ledgerPricing"><option value="">全部状态</option><option value="unpriced">未计价</option><option value="priced">已计价</option></select></label>
+    <label>请求 ID<input id="ledgerRequest" placeholder="精确匹配完整 ID"></label>
+    <button>查询</button><button id="ledgerReset" type="button" class="subBtn">重置</button>
+  </form>
+  <p id="ledgerSummary" class="logSummary" aria-live="polite"></p><p id="ledgerHint" role="status"></p>
+  <button id="ledgerRetry" class="subBtn" hidden>重试</button>
+  <div class="tableWrap" id="ledgerTable" hidden><table><thead><tr><th>时间（北京）</th><th>Key</th><th>模型</th><th>HTTP</th><th>输入 / 缓存 / 输出</th><th>本地估算（USD）</th><th>操作</th></tr></thead><tbody id="ledgerRows"></tbody></table></div>
+  <nav id="ledgerPager" class="logPager" aria-label="计费分页"></nav>
+</section>
+<dialog id="logDetail" aria-labelledby="detailTitle"><div class="logHead"><h2 id="detailTitle"></h2><button type="button" id="detailClose" class="subBtn">关闭</button></div><dl id="detailFields"></dl><div class="detailActions"><button id="detailCopy">复制请求 ID</button><a id="detailRelated"></a><span id="copyHint" role="status"></span></div></dialog>

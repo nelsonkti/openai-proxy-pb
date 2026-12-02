@@ -178,6 +178,8 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		s.writeAdminStatus(writer)
 	case relative == "/api/usage" && request.Method == http.MethodGet:
 		s.writeAdminUsage(writer)
+	case relative == "/api/usage/requests/page" && request.Method == http.MethodGet:
+		s.writeLedgerPage(writer, request)
 	case relative == "/api/usage/requests" && request.Method == http.MethodGet:
 		var before int64
 		if cursor := request.URL.Query().Get("before"); cursor != "" {
