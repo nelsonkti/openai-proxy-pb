@@ -23,6 +23,8 @@ go run ./cmd -config config.yaml
 
 `logging.max_files` 表示日志总文件数，包含当前日志文件；单个日志文件默认超过 100MB 后自动压缩轮转。例如 `max_files: 7` 最多保留当前文件和 6 个历史文件。
 
+在管理页「运行日志 → 逐笔请求与计费明细」可按请求 ID 对照错误记录，查看已入账请求的 Token、本地估算金额或未计价原因。此处与用量页读取同一份 SQLite 账本，不会重复计费。入账成功后，`openai-proxy.log` 和 stderr 也会输出 `msg="request billing recorded"`：`pricing_status=priced` 时有 `estimated_nano_usd`（十亿分之一美元），否则只记录原因，不把未知金额记为零。历史明细可在页面查看，文件日志不追补；报表汇总以 SQLite 为准。
+
 图片生成等长耗时请求默认允许等待 30 分钟，包括服务端写响应、上游整体请求和等待上游首字节的时间。需要更长时间时，可在 `upstream` 中设置 `request_timeout`、`response_header_timeout`，并同步增大 `server.write_timeout`。
 
 ## 调用

@@ -50,7 +50,7 @@ func TestManualPricesPersistAcrossRestart(t *testing.T) {
 		workers.Go(func() {
 			record := request
 			record.ID = fmt.Sprintf("first-%d", index)
-			if err := first.record(1, usage, record); err != nil {
+			if _, err := first.record(1, usage, record); err != nil {
 				t.Error(err)
 			}
 		})
@@ -62,7 +62,7 @@ func TestManualPricesPersistAcrossRestart(t *testing.T) {
 	setPrices(`{"my-model":{"input":3,"cached":1,"output":5},"my-model-2026-12-01":{"input":4,"cached":2,"output":6}}`)
 	second := open()
 	defer second.db.Close()
-	if err := second.record(1, usage, request); err != nil {
+	if _, err := second.record(1, usage, request); err != nil {
 		t.Fatal(err)
 	}
 	const oldCost = 80*2000 + 20*125 + 3*4000

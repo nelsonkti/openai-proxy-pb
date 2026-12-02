@@ -393,7 +393,7 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 		t.Fatalf("logs page status = %d", logsPage.Code)
 	}
 	logsBody := logsPage.Body.String()
-	if !strings.Contains(logsBody, "管理员秘钥") || strings.Contains(logsBody, "运行日志") || strings.Contains(logsBody, "loadLogs") {
+	if !strings.Contains(logsBody, "管理员秘钥") || strings.Contains(logsBody, "运行日志") || strings.Contains(logsBody, "loadLogs") || strings.Contains(logsBody, "requestLedger") {
 		t.Fatalf("unauthorized logs page exposed management UI: %s", logsBody)
 	}
 
@@ -425,7 +425,7 @@ func TestAdminPagesSeparateKeyManagementAndLogs(t *testing.T) {
 	authorizedLogsRequestPage := httptest.NewRequest(http.MethodGet, "/admin/logs", nil)
 	authorizedLogsRequestPage.AddCookie(cookie)
 	service.ServeHTTP(authorizedLogsPage, authorizedLogsRequestPage)
-	if authorizedLogsPage.Code != http.StatusOK || !strings.Contains(authorizedLogsPage.Body.String(), "运行日志") || !strings.Contains(authorizedLogsPage.Body.String(), "loadLogs") {
+	if authorizedLogsPage.Code != http.StatusOK || !strings.Contains(authorizedLogsPage.Body.String(), "运行日志") || !strings.Contains(authorizedLogsPage.Body.String(), "loadLogs") || !strings.Contains(authorizedLogsPage.Body.String(), adminLedgerSection) || !strings.Contains(authorizedLogsPage.Body.String(), adminLedgerScript) {
 		t.Fatalf("authorized logs page missing log content: %d/%s", authorizedLogsPage.Code, authorizedLogsPage.Body.String())
 	}
 
@@ -610,7 +610,7 @@ func TestAdminUsagePageAndPerKeyReset(t *testing.T) {
 	if usage.Code != http.StatusOK || !strings.Contains(usage.Body.String(), `"reset_day":5`) || !strings.Contains(usage.Body.String(), `"reset_day":20`) {
 		t.Fatalf("usage status/body = %d/%s", usage.Code, usage.Body.String())
 	}
-	if err := service.usage.record(1, tokenUsage{3, 2, 5}, billingRequest{}); err != nil {
+	if _, err := service.usage.record(1, tokenUsage{3, 2, 5}, billingRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	reset := httptest.NewRecorder()

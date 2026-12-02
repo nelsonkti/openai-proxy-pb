@@ -127,10 +127,10 @@ func TestUsageConcurrentMigrationAndRestart(t *testing.T) {
 			defer workers.Done()
 			tracker := []*usageTracker{first, second}[number%2]
 			priced := billingRequest{ID: fmt.Sprintf("concurrent-%d", number), Model: "gpt-4o-mini", Status: 200, HasUsage: true, HasBreakdown: true}
-			if err := tracker.record(7, tokenUsage{2, 3, 5}, priced); err != nil {
+			if _, err := tracker.record(7, tokenUsage{2, 3, 5}, priced); err != nil {
 				t.Error(err)
 			}
-			if err := tracker.record(8, tokenUsage{1, 1, 2}, billingRequest{}); err != nil {
+			if _, err := tracker.record(8, tokenUsage{1, 1, 2}, billingRequest{}); err != nil {
 				t.Error(err)
 			}
 			snapshot, err := tracker.snapshot()

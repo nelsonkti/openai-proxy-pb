@@ -200,26 +200,29 @@ func (tracker *usageTracker) setResetDays(keys []config.KeyConfig) error {
 	return nil
 }
 
-func (tracker *usageTracker) record(keyID int, usage tokenUsage, request billingRequest) error {
+func (tracker *usageTracker) record(keyID int, usage tokenUsage, request billingRequest) (priceQuote, error) {
 	tracker.mu.RLock()
 	defer tracker.mu.RUnlock()
 	tx, err := tracker.db.Begin()
 	if err != nil {
-		return err
+		return priceQuote{}, err
 	}
 	defer tx.Rollback()
 	now := nowInBeijing()
 	if err := ensureKeyPeriod(tx, keyID, usagePeriodStart(now, tracker.resetDays[keyID])); err != nil {
-		return err
+		return priceQuote{}, err
 	}
 	quote := tracker.prices.estimateTokens(request, usage)
 	if err := insertRequest(tx, now, keyID, usage, request, quote); err != nil {
-		return err
+		return priceQuote{}, err
 	}
 	if _, err := tx.Exec(`UPDATE key_usage SET requests=requests+1,prompt=prompt+?,completion=completion+?,total=total+?,estimated_nano_usd=estimated_nano_usd+COALESCE(?,0),priced_requests=priced_requests+? WHERE key_id=?`, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, quote.amount, quote.amount != nil, keyID); err != nil {
-		return err
+		return priceQuote{}, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return priceQuote{}, err
+	}
+	return quote, nil
 }
 
 func (tracker *usageTracker) snapshot() (usageSnapshot, error) {

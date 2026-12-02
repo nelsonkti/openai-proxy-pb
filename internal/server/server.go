@@ -259,11 +259,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		if response.StatusCode < 400 {
 			reader = io.TeeReader(reader, capture)
 		}
-		defer func() {
-			if err := s.usage.record(upstreamKeyID, capture.usage, capture.billing); err != nil {
-				s.logger.Error("record usage failed", "key_id", upstreamKeyID, "request_id", requestID, "error", err)
-			}
-		}()
+		defer s.recordBilling(request.Context(), upstreamKeyID, capture)
 	}
 	if stream || eventStream {
 		flushResponse(writer, reader)
@@ -276,6 +272,25 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			s.logger.Warn("response copy failed", "request_id", requestID, "error", err)
 		}
 	}
+}
+
+func (s *Server) recordBilling(ctx context.Context, keyID int, capture *usageCapture) {
+	request, usage := capture.billing, capture.usage
+	quote, err := s.usage.record(keyID, usage, request)
+	if err != nil {
+		s.logger.Error("record usage failed", "key_id", keyID, "request_id", request.ID, "error", err)
+		return
+	}
+	var amount slog.Attr
+	if quote.amount != nil {
+		amount = slog.Int64("estimated_nano_usd", *quote.amount)
+	}
+	s.logger.LogAttrs(ctx, slog.LevelInfo, "request billing recorded",
+		slog.String("request_id", request.ID), slog.Int("key_id", keyID), slog.String("model", request.Model),
+		slog.String("service_tier", request.Tier), slog.Int("http_status", request.Status),
+		slog.Int64("prompt_tokens", usage.PromptTokens), slog.Int64("cached_tokens", request.Details.Cached),
+		slog.Int64("completion_tokens", usage.CompletionTokens), slog.Int64("total_tokens", usage.TotalTokens),
+		slog.String("pricing_status", quote.reason), amount)
 }
 
 func requestModelAndTier(path string, body []byte) (string, string) {

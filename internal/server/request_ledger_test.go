@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -107,6 +109,48 @@ func TestDirectImageRequestUsesStandardInputRates(t *testing.T) {
 	}
 }
 
+func TestBillingLogMatchesCommittedLedger(t *testing.T) {
+	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
+	var output bytes.Buffer
+	service.logger = slog.New(slog.NewJSONHandler(&output, nil))
+	for _, test := range []struct{ id, model, raw, reason string }{
+		{"priced", "gpt-4o-mini", `{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens":3}`, "priced"},
+		{"zero", "gpt-4o-mini", `{"prompt_tokens":0,"completion_tokens":0}`, "priced"},
+		{"unknown", "custom", `{"prompt_tokens":12,"completion_tokens":3}`, "unknown_model"},
+	} {
+		capture := usageCapture{billing: billingRequest{ID: test.id, Model: test.model, Status: 200, Tier: "default"}}
+		capture.readUsage([]byte(test.raw))
+		service.recordBilling(t.Context(), 1, &capture)
+		var event struct {
+			ledgerEntry
+			Message string `json:"msg"`
+		}
+		decoder := json.NewDecoder(&output)
+		if err := decoder.Decode(&event); err != nil || decoder.Decode(new(any)) != io.EOF {
+			t.Fatalf("expected one log entry: %v", err)
+		}
+		entries, err := service.usage.recentRequests(0)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("ledger: %v, %v", entries, err)
+		}
+		entry := entries[0]
+		if event.Message != "request billing recorded" || event.RequestID != entry.RequestID || event.KeyID != entry.KeyID || event.Model != entry.Model || event.Status != entry.Status {
+			t.Fatalf("wrong request metadata: log %+v, ledger %+v", event, entry)
+		}
+		if event.tokenUsage != entry.tokenUsage || event.Cached != entry.Cached || event.Pricing != test.reason || event.Pricing != entry.Pricing {
+			t.Fatalf("wrong usage or status: log %+v, ledger %+v", event, entry)
+		}
+		if (event.Amount == nil) != (entry.Amount == nil) || event.Amount != nil && *event.Amount != *entry.Amount {
+			t.Fatalf("amount mismatch: log %+v, ledger %+v", event, entry)
+		}
+	}
+	duplicate := usageCapture{billing: billingRequest{ID: "priced", Status: 200}}
+	service.recordBilling(t.Context(), 1, &duplicate)
+	if !strings.Contains(output.String(), `"msg":"record usage failed"`) || strings.Contains(output.String(), "request billing recorded") || mustUsage(t, service.usage).Total.Requests != 3 {
+		t.Fatalf("duplicate transaction counted or logged as billed: %s", output.String())
+	}
+}
+
 func TestMigrateOldLedgerAndRollback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	old, err := sql.Open("sqlite", path+".usage.db")
@@ -128,10 +172,10 @@ func TestMigrateOldLedgerAndRollback(t *testing.T) {
 	}
 	usage := tokenUsage{PromptTokens: 2, CompletionTokens: 1, TotalTokens: 3}
 	details := billingRequest{ID: "only-once", Model: "gpt-4o-mini", Status: 200, HasUsage: true, HasBreakdown: true}
-	if err := tracker.record(1, usage, details); err != nil {
+	if _, err := tracker.record(1, usage, details); err != nil {
 		t.Fatal(err)
 	}
-	if err := tracker.record(1, usage, details); err == nil {
+	if _, err := tracker.record(1, usage, details); err == nil {
 		t.Fatal("duplicate write succeeded")
 	}
 	snapshot := mustUsage(t, tracker)
@@ -142,7 +186,7 @@ func TestMigrateOldLedgerAndRollback(t *testing.T) {
 
 func TestLedgerAdminAPI(t *testing.T) {
 	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
-	if err := service.usage.record(1, tokenUsage{}, billingRequest{ID: "missing-usage", Status: 200}); err != nil {
+	if _, err := service.usage.record(1, tokenUsage{}, billingRequest{ID: "missing-usage", Status: 200}); err != nil {
 		t.Fatal(err)
 	}
 	const endpoint = "/admin/api/usage/requests"

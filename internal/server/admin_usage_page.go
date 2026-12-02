@@ -15,7 +15,7 @@ var adminUsagePage = `<!doctype html>
 <div id="notice" class="notice hidden" role="status"></div></section>
 <section class="card"><div class="sectionHead"><h2>每个 Key 的统计</h2><span id="count" class="muted"></span></div><div class="resetBar"><p class="muted">清零只影响本地用量，不改变官网账单。</p><div class="actions"><button id="resetSelected" class="quietDanger" onclick="resetSelected()" disabled>清零选中</button><button id="resetAll" class="quietDanger" onclick="resetAll()" disabled>全部清零</button></div></div><div id="resetNotice" class="notice hidden" role="status"></div>
 <p id="estimateSummary"></p><div class="tableWrap"><table><thead><tr><th><input id="selectAll" aria-label="选择全部 Key" type="checkbox" onchange="toggleAll(this.checked)"></th><th>Key</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>总 Token</th><th>本地 Token 估算（USD）</th><th>清零日</th><th>当前周期</th><th>下次清零</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div></section>
-<section class="card"><details id="requestLedger" ontoggle="if(this.open&&!ledgerLoaded)loadLedger()"><summary>逐笔请求与计费明细</summary><p class="muted">按完成时间倒序。缓存 Token 已包含在输入中；未计价的请求不计入估算金额。清零不删除历史明细。</p><button id="ledgerRefresh" onclick="loadLedger()">刷新</button><span role="status" id="ledgerHint"></span><div class="tableWrap"><table><thead><tr><th>时间（北京）</th><th>本地 Key</th><th>模型</th><th>HTTP</th><th>输入</th><th>其中缓存</th><th>输出</th><th>本地估算（USD）</th></tr></thead><tbody id="ledgerRows"></tbody></table></div><button id="ledgerMore" hidden onclick="loadLedger(true)">加载更早记录</button></details></section></div></main>
+` + adminLedgerSection + `</div></main>
 <script>
 const base=window.location.pathname.replace(/\/usage\/?$/,''),$=id=>document.getElementById(id);$('keysLink').href=base||'/admin';$('logsLink').href=(base||'/admin')+'/logs';let latest=null,selected=new Set();
 async function api(path,opt={}){opt.credentials='same-origin';opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});const r=await fetch(base+path,opt);let data=null;try{data=await r.json()}catch(e){}if(!r.ok)throw new Error((r.status===401?'401 ':'')+(data&&data.error&&data.error.message||'请求失败（HTTP '+r.status+'）'));return data}
@@ -23,7 +23,7 @@ function showLogin(){$('authLoading').classList.add('hidden');$('app').classList
 async function login(e){e.preventDefault();$('loginButton').disabled=true;try{await api('/api/login',{method:'POST',body:JSON.stringify({api_key:$('apiKey').value})});showApp();await load()}catch(err){$('loginError').textContent=err.message;showLogin()}finally{$('loginButton').disabled=false}}
 async function logout(){try{await api('/api/logout',{method:'POST'})}finally{location.reload()}}
 const countUnits=[[1,''],[1e3,'k'],[1e6,'M'],[1e8,'亿'],[1e12,'万亿']];
-const exactCount=new Intl.NumberFormat('zh-CN'), usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:6});
+const exactCount=new Intl.NumberFormat('zh-CN');
 let billingConfigured=false,syncingCosts=false,resetting=false;
 function compactCount(value){
   const count=Number(value||0);
@@ -35,7 +35,6 @@ function compactCount(value){
   return String(count)
 }
 function countMarkup(value){return '<span title="'+exactCount.format(value||0)+'">'+compactCount(value)+'</span>'}
-function money(amount){return amount!==0&&Math.abs(amount)<0.000001?(amount<0?'−':'')+'< $0.000001':usd.format(amount)}
 function dt(v){if(!v)return '-';return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)).replace(/\//g,'-')}
 function esc(v){return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function estimateText(estimate,requests){
@@ -50,19 +49,7 @@ function renderPrices(prices){
     for(const value of [model,price(rates.input),price(rates.cached),price(rates.output),price(rates.write_30m)+' / '+price(rates.write_12h),price(rates.image_input)+' / '+price(rates.cached_image),rates.long_context_272k?'输入超 272k：输入及缓存 ×2，输出 ×1.5':'—'])row.insertCell().textContent=value;
   }
 }
-let ledgerLoaded=false,ledgerBusy=false,ledgerCursor=0;
-async function loadLedger(older=false){
-  if(ledgerBusy)return;ledgerBusy=true;$('ledgerMore').disabled=true;$('ledgerRefresh').disabled=true;$('ledgerHint').textContent='正在读取…';
-  try{const result=await api('/api/usage/requests'+(older?'?before='+ledgerCursor:''));const records=result.requests;
-    const reasons={no_usage:'未返回用量',unknown_model:'无该模型费率',upstream_error:'非成功响应',unsupported_tier:'未收录该服务档位',long_context:'未收录该长上下文费率',usage_breakdown:'用量拆分不足'};
-    if(!older)$('ledgerRows').replaceChildren();
-    for(const record of records){const row=$('ledgerRows').insertRow();row.title=record.request_id;
-      for(const value of [dt(record.completed_at_ms),'#'+record.key_id,record.model||'未提供',record.http_status,record.prompt_tokens,record.cached_tokens,record.completion_tokens,record.estimated_nano_usd==null?(reasons[record.pricing_status]||'未计价'):money(record.estimated_nano_usd/1e9)])row.insertCell().textContent=value;
-      ledgerCursor=record.id
-    }
-    ledgerLoaded=true;$('ledgerMore').hidden=records.length<50;$('ledgerHint').textContent=$('ledgerRows').rows.length?'已显示 '+$('ledgerRows').rows.length+' 笔':'暂无请求记录';
-  }catch(error){$('ledgerHint').textContent='读取失败：'+error.message}finally{ledgerBusy=false;$('ledgerMore').disabled=false;$('ledgerRefresh').disabled=false}
-}
+` + adminLedgerScript + `
 function renderBill(keys){
   const syncedAt=latest.official_cost_synced_at;
   $('billTotal').textContent=syncedAt?'组织合计 '+money(latest.official_cost_usd):(billingConfigured?'未同步':'未配置对账');
