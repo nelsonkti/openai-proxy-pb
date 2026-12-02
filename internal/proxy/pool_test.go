@@ -74,7 +74,7 @@ func TestModelRoutingFiltersBeforeWeightSelection(t *testing.T) {
 		},
 	}
 	for range 20 {
-		entries, err := p.orderedActiveEntriesForModel("gpt-4o")
+		entries, err := p.orderedActiveEntriesForModel("gpt-4o", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,13 +82,13 @@ func TestModelRoutingFiltersBeforeWeightSelection(t *testing.T) {
 			t.Fatalf("model-specific key was not preferred: %+v", entries)
 		}
 	}
-	if _, err := p.orderedActiveEntriesForModel("gpt-4o-mini"); err != nil {
+	if _, err := p.orderedActiveEntriesForModel("gpt-4o-mini", ""); err != nil {
 		t.Fatalf("universal fallback should be available: %v", err)
 	}
 	p.entries[0].key.Models = []string{"text-*"}
 	p.entries[1].key.Models = []string{"text-*"}
 	p.entries[2].key.Models = []string{"text-*"}
-	if _, err := p.orderedActiveEntriesForModel("gpt-4o-image"); err == nil {
+	if _, err := p.orderedActiveEntriesForModel("gpt-4o-image", ""); err == nil {
 		t.Fatal("expected no compatible key")
 	}
 }

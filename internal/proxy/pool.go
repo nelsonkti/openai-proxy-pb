@@ -28,6 +28,15 @@ type Pool struct {
 	weightedCurrent map[string]map[*poolEntry]int
 }
 
+func (p *Pool) KeyName(id int) string {
+	for _, entry := range p.entries {
+		if entry.id == id {
+			return entry.key.Name
+		}
+	}
+	return ""
+}
+
 var beijingLocation = loadBeijingLocation()
 
 func loadBeijingLocation() *time.Location {
@@ -139,6 +148,21 @@ func (p *Pool) Test(ctx context.Context, id int, model string) (*http.Response, 
 	return nil, false, nil
 }
 
+func (p *Pool) TestResponses(ctx context.Context, id int, model string) (*http.Response, bool, error) {
+	for _, entry := range p.entries {
+		if entry.id != id {
+			continue
+		}
+		payload, err := json.Marshal(map[string]any{"model": model, "input": "Reply OK.", "max_output_tokens": 16, "store": false})
+		if err != nil {
+			return nil, true, err
+		}
+		response, err := entry.client.ForwardWithoutRetry(ctx, http.MethodPost, "/v1/responses", http.Header{"Content-Type": []string{"application/json"}}, payload)
+		return response, true, err
+	}
+	return nil, false, nil
+}
+
 func (p *Pool) Models(ctx context.Context, id int) (*http.Response, bool, error) {
 	for _, entry := range p.entries {
 		if entry.id != id {
@@ -154,7 +178,11 @@ func (p *Pool) Models(ctx context.Context, id int) (*http.Response, bool, error)
 }
 
 func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, headers http.Header, body []byte, model string, allowRetry bool) (*http.Response, int, error) {
-	entries, err := p.orderedActiveEntriesForModel(model)
+	var affinity string
+	if p.selection == "sticky" && len(p.entries) > 1 {
+		affinity = requestAffinity(method, requestPath, headers, body)
+	}
+	entries, err := p.orderedActiveEntriesForModel(model, affinity)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -187,17 +215,20 @@ func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, h
 }
 
 func (p *Pool) orderedActiveEntries() []*poolEntry {
-	active, _ := p.orderedActiveEntriesForModel("")
+	active, _ := p.orderedActiveEntriesForModel("", "")
 	return active
 }
 
-func (p *Pool) orderedActiveEntriesForModel(model string) ([]*poolEntry, error) {
+func (p *Pool) orderedActiveEntriesForModel(model, affinity string) ([]*poolEntry, error) {
 	active := p.activeEntriesForModel(model)
 	if strings.TrimSpace(model) != "" && len(active) == 0 {
 		return nil, ErrNoCompatibleKeys
 	}
 	if len(active) < 2 {
 		return active, nil
+	}
+	if p.selection == "sticky" && affinity != "" {
+		return stickyOrder(active, model, affinity), nil
 	}
 	if p.selection != "weighted" {
 		start := int(p.next.Add(1)-1) % len(active)

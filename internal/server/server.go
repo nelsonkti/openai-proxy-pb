@@ -27,7 +27,6 @@ type Server struct {
 	routes          map[string]*keyRoute
 	pools           []*proxy.Pool
 	logger          *slog.Logger
-	errors          *errorLogBuffer
 	sessions        *adminSessionStore
 	usage           *usageTracker
 	costSyncMu      sync.Mutex
@@ -58,7 +57,7 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 		usage.db.Close()
 		return nil, err
 	}
-	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, errors: newErrorLogBuffer(200), sessions: newAdminSessionStore(), usage: usage}, nil
+	return &Server{config: cfg, routes: routes, pools: pools, logger: logger, sessions: newAdminSessionStore(), usage: usage}, nil
 }
 
 func (s *Server) Close() error { return s.usage.db.Close() }
@@ -223,7 +222,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if bridgeChat {
 		body, includeUsage, err = chatRequest(body)
 		if err != nil {
-			s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: 400, Message: err.Error()})
+			s.recordError(errorEvent{RequestID: requestID, Model: model, Method: request.Method, Path: request.URL.Path, Status: 400, Message: err.Error()})
 			writeAPIError(writer, 400, "invalid_request_error", err.Error(), nil)
 			return
 		}
@@ -243,28 +242,32 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	} else {
 		response, upstreamKeyID, err = route.pool.ForwardWithKeyForModel(request.Context(), request.Method, upstreamPath, headers, body, model)
 	}
+	logFailure := func(status int, message string) {
+		s.recordError(errorEvent{RequestID: requestID, KeyID: upstreamKeyID, KeyName: route.pool.KeyName(upstreamKeyID), Model: model, Method: request.Method, Path: request.URL.Path, Status: status, Message: message})
+	}
 	if err != nil {
-		s.logger.Error("upstream request failed", "request_id", requestID, "key", maskKey(key), "error", err)
-		s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Message: err.Error()})
+		s.logger.Error("upstream request failed", "request_id", requestID, "key_id", upstreamKeyID, "error", s.sanitizeMessage(err.Error()))
 		status := http.StatusBadGateway
 		if errors.Is(err, proxy.ErrNoActiveKeys) {
 			status = http.StatusServiceUnavailable
 		}
 		if errors.Is(err, proxy.ErrNoCompatibleKeys) {
 			status = http.StatusServiceUnavailable
+			logFailure(status, err.Error())
 			writeAPIError(writer, status, "model_not_supported", "No enabled upstream key supports the requested model", nil)
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(request.Context().Err(), context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
 		}
+		logFailure(status, err.Error())
 		writeAPIError(writer, status, "upstream_error", "Unable to reach upstream OpenAI service", nil)
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 400 {
 		details := responseErrorDetails(response)
-		s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: response.StatusCode, Message: details})
+		logFailure(response.StatusCode, details)
 	}
 	copyResponseHeaders(writer.Header(), response.Header)
 	var reader io.Reader = response.Body
@@ -294,7 +297,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			}
 		}
 		if err != nil && request.Context().Err() == nil {
-			s.recordError(errorEvent{RequestID: requestID, Method: request.Method, Path: request.URL.Path, Status: 502, Message: err.Error()})
+			logFailure(502, err.Error())
 			if responseWriter.wroteHeaders {
 				_ = chatEvent(writer, jsonObject{"error": jsonObject{"type": "upstream_error", "message": err.Error()}})
 			} else {

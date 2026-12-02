@@ -229,9 +229,9 @@ func (c *Config) SetDefaultsAndValidate() error {
 		c.KeyStrategy = "round_robin"
 	}
 	switch c.KeyStrategy {
-	case "round_robin", "weighted":
+	case "round_robin", "weighted", "sticky":
 	default:
-		return fmt.Errorf("key_strategy must be round_robin or weighted")
+		return fmt.Errorf("key_strategy must be round_robin, weighted or sticky")
 	}
 	if c.Server.Host == "" {
 		c.Server.Host = "0.0.0.0"

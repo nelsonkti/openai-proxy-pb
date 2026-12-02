@@ -20,18 +20,15 @@ import (
 )
 
 type errorEvent struct {
+	KeyID     int       `json:"key_id,omitempty"`
+	KeyName   string    `json:"key_name,omitempty"`
+	Model     string    `json:"model,omitempty"`
 	At        time.Time `json:"at"`
 	RequestID string    `json:"request_id,omitempty"`
 	Method    string    `json:"method,omitempty"`
 	Path      string    `json:"path,omitempty"`
 	Status    int       `json:"status,omitempty"`
 	Message   string    `json:"message"`
-}
-
-type errorLogBuffer struct {
-	mu      sync.RWMutex
-	entries []errorEvent
-	limit   int
 }
 
 const adminSessionCookie = "openai_proxy_admin"
@@ -78,38 +75,27 @@ func (s *adminSessionStore) revoke(token string) {
 	s.mu.Unlock()
 }
 
-func newErrorLogBuffer(limit int) *errorLogBuffer { return &errorLogBuffer{limit: limit} }
-
-func (b *errorLogBuffer) add(event errorEvent) {
-	event.At = nowInBeijing()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.entries = append(b.entries, event)
-	if len(b.entries) > b.limit {
-		b.entries = b.entries[len(b.entries)-b.limit:]
-	}
-}
-
-func (b *errorLogBuffer) list() []errorEvent {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	entries := make([]errorEvent, len(b.entries))
-	copy(entries, b.entries)
-	for left, right := 0, len(entries)-1; left < right; left, right = left+1, right-1 {
-		entries[left], entries[right] = entries[right], entries[left]
-	}
-	return entries
-}
-
 func (s *Server) recordError(event errorEvent) {
-	event.Message = s.sanitizeMessage(event.Message)
-	if s.errors != nil {
-		s.errors.add(event)
+	cfg := s.configSnapshot()
+	event.At = nowInBeijing()
+	clean := func(value string) string { return sanitizeLogText(value, cfg) }
+	event.Message = clean(event.Message)
+	if len(event.Message) > 4096 {
+		event.Message = strings.ToValidUTF8(event.Message[:4096], "") + "…"
+	}
+	event.KeyName = clean(event.KeyName)
+	event.Model = clean(event.Model)
+	event.Path = clean(event.Path)
+	if err := s.usage.appendError(event); err != nil {
+		s.logger.Error("persist error record failed", "request_id", event.RequestID, "key_id", event.KeyID, "error", err)
 	}
 }
 
 func (s *Server) sanitizeMessage(message string) string {
-	cfg := s.configSnapshot()
+	return sanitizeLogText(message, s.configSnapshot())
+}
+
+func sanitizeLogText(message string, cfg config.Config) string {
 	for _, key := range cfg.Keys {
 		for _, secret := range []string{key.Key, key.UpstreamKey} {
 			secret = strings.TrimSpace(secret)
@@ -118,8 +104,10 @@ func (s *Server) sanitizeMessage(message string) string {
 			}
 		}
 	}
-	if cfg.Admin.APIKey != "" {
-		message = strings.ReplaceAll(message, cfg.Admin.APIKey, proxy.MaskSecret(cfg.Admin.APIKey))
+	for _, secret := range []string{cfg.Admin.APIKey, cfg.ProjectKey, cfg.OpenAIAdminAPIKey} {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, proxy.MaskSecret(secret))
+		}
 	}
 	return message
 }
@@ -197,7 +185,12 @@ func (s *Server) handleAdmin(writer http.ResponseWriter, request *http.Request) 
 		}
 		writeJSON(writer, http.StatusOK, map[string]any{"requests": entries})
 	case relative == "/api/logs" && request.Method == http.MethodGet:
-		writeJSON(writer, http.StatusOK, s.errors.list())
+		events, err := s.usage.listErrors()
+		if err != nil {
+			s.usageDBError(writer, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, events)
 	case relative == "/api/usage/reset" && request.Method == http.MethodPost:
 		var payload struct {
 			KeyIDs []int `json:"key_ids"`
@@ -322,12 +315,17 @@ func (s *Server) writeAdminStatus(writer http.ResponseWriter) {
 	for _, pool := range pools {
 		statuses = append(statuses, pool.Statuses()...)
 	}
+	var count int
+	if err := s.usage.db.QueryRow(`SELECT COUNT(*) FROM error_log`).Scan(&count); err != nil {
+		s.usageDBError(writer, err)
+		return
+	}
 	s.writeWithUsage(writer, map[string]any{
 		"client_key":   proxy.MaskSecret(cfg.ProjectKey),
 		"key_strategy": cfg.KeyStrategy,
 		"test_model":   cfg.Admin.TestModel,
 		"keys":         statuses,
-		"error_count":  len(s.errors.list()),
+		"error_count":  count,
 	})
 }
 
@@ -469,7 +467,7 @@ func (s *Server) handleAdminKeyBatchTest(writer http.ResponseWriter, request *ht
 	}
 	results := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
-		result, found, err := s.testAdminKey(request.Context(), id, model)
+		result, found, err := s.testAdminKey(request.Context(), id, model, "visibility", "")
 		if err != nil {
 			writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", err.Error(), nil)
 			return
@@ -661,6 +659,7 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 	}
 	var payload struct {
 		Model string `json:"model"`
+		Mode  string `json:"mode"`
 	}
 	if err := json.NewDecoder(io.LimitReader(request.Body, 64*1024)).Decode(&payload); err != nil {
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", "Invalid test request", nil)
@@ -670,7 +669,14 @@ func (s *Server) handleAdminKeyTest(writer http.ResponseWriter, value string, re
 	if model == "" {
 		model = s.configSnapshot().Admin.TestModel
 	}
-	result, found, testErr := s.testAdminKey(request.Context(), id, model)
+	if payload.Mode == "" {
+		payload.Mode = "visibility"
+	}
+	if payload.Mode != "visibility" && payload.Mode != "responses" {
+		writeAPIError(writer, 400, "invalid_request_error", "invalid test mode", nil)
+		return
+	}
+	result, found, testErr := s.testAdminKey(request.Context(), id, model, payload.Mode, writer.Header().Get("X-Request-ID"))
 	if testErr != nil {
 		writeAPIError(writer, http.StatusBadRequest, "invalid_request_error", testErr.Error(), nil)
 		return
@@ -752,29 +758,76 @@ func (s *Server) handleAdminKeyModels(writer http.ResponseWriter, value string, 
 	writeAPIError(writer, http.StatusNotFound, "not_found", "Key ID not found", nil)
 }
 
-func (s *Server) testAdminKey(ctx context.Context, id int, model string) (map[string]any, bool, error) {
+func (s *Server) testAdminKey(ctx context.Context, id int, model, mode, requestID string) (map[string]any, bool, error) {
+	if model == "" || strings.ContainsAny(model, "/?#") {
+		return nil, false, fmt.Errorf("invalid model name")
+	}
+	if requestID == "" {
+		requestID = s.requestID()
+	}
 	s.configMu.RLock()
 	pools := append([]*proxy.Pool(nil), s.pools...)
 	s.configMu.RUnlock()
 	for _, pool := range pools {
-		response, found, testErr := pool.Test(ctx, id, model)
+		probe, method, path := pool.Test, http.MethodGet, "/v1/models/"+model
+		if mode == "responses" {
+			probe, method, path = pool.TestResponses, http.MethodPost, "/v1/responses"
+		}
+		response, found, testErr := probe(ctx, id, model)
 		if !found {
 			continue
 		}
+		logFailure := func(status int, reason string) {
+			s.recordError(errorEvent{RequestID: requestID, KeyID: id, KeyName: pool.KeyName(id), Model: model, Method: method, Path: path, Status: status, Message: "admin key test: " + reason})
+		}
 		if testErr != nil {
-			return nil, true, testErr
+			logFailure(502, testErr.Error())
+			return nil, true, fmt.Errorf("%s", s.sanitizeMessage(testErr.Error()))
 		}
 		defer response.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		var bodyReader io.Reader = response.Body
+		if mode == "responses" {
+			capture := &usageCapture{billing: billingRequest{ID: requestID, RequestedModel: model, Model: model, Status: response.StatusCode}}
+			if response.StatusCode < 300 {
+				bodyReader = io.TeeReader(bodyReader, capture)
+			}
+			defer s.recordBilling(ctx, id, capture)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(bodyReader, 1<<20))
+		if readErr != nil {
+			logFailure(502, readErr.Error())
+			return nil, true, fmt.Errorf("failed to read probe response")
+		}
 		message := s.sanitizeMessage(strings.TrimSpace(string(body)))
 		if len(message) > 1000 {
 			message = message[:1000]
 		}
 		success := response.StatusCode >= 200 && response.StatusCode < 300
-		if response.StatusCode >= 400 {
-			s.recordError(errorEvent{Method: http.MethodGet, Path: "/v1/models/" + model, Status: response.StatusCode, Message: "admin key test: " + message})
+		if mode == "responses" && success {
+			var reply responsesResult
+			if json.Unmarshal(body, &reply) != nil || reply.ID == "" {
+				success = false
+				message = "无效的 Responses 响应"
+			} else {
+				switch reply.Status {
+				case "completed":
+					message = "上游已完成测试请求"
+				case "incomplete":
+					success = reply.Incomplete.Reason == "max_output_tokens"
+					message = "上游未完成输出：" + reply.Incomplete.Reason
+				default:
+					success = false
+					message = "上游生成状态：" + reply.Status
+					if reply.Error != nil {
+						message = s.sanitizeMessage(reply.Error.Message)
+					}
+				}
+			}
 		}
-		return map[string]any{"id": id, "ok": success, "status": response.StatusCode, "model": model, "response": message}, true, nil
+		if !success {
+			logFailure(response.StatusCode, message)
+		}
+		return map[string]any{"id": id, "ok": success, "status": response.StatusCode, "model": model, "mode": mode, "request_id": requestID, "response": message}, true, nil
 	}
 	return nil, false, nil
 }

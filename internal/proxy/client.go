@@ -324,6 +324,9 @@ func (c *endpointClient) newRequest(ctx context.Context, method, target string, 
 
 func copyForwardHeaders(destination, source http.Header) {
 	for key, values := range source {
+		if strings.EqualFold(key, sessionHeader) {
+			continue
+		}
 		if isHopByHopHeader(key) || strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "X-API-Key") || strings.EqualFold(key, "api-key") || strings.EqualFold(key, "Host") || strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Accept-Encoding") {
 			continue
 		}

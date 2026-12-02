@@ -96,7 +96,8 @@ func (tracker *usageTracker) initialize(configPath string) error {
 		key_id INTEGER PRIMARY KEY, period_start INTEGER NOT NULL, manual_reset INTEGER NOT NULL DEFAULT 0,
 		requests INTEGER NOT NULL DEFAULT 0, prompt INTEGER NOT NULL DEFAULT 0,
 		completion INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0);
-		CREATE TABLE IF NOT EXISTS official_cost (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);`); err != nil {
+		CREATE TABLE IF NOT EXISTS official_cost (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS error_log (id INTEGER PRIMARY KEY, event TEXT NOT NULL);`); err != nil {
 		return err
 	}
 	var initialized int

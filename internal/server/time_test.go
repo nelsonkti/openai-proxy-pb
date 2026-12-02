@@ -18,9 +18,12 @@ func TestUsagePeriodUsesBeijingCalendar(t *testing.T) {
 }
 
 func TestErrorLogUsesBeijingTime(t *testing.T) {
-	buffer := newErrorLogBuffer(10)
-	buffer.add(errorEvent{Message: "test"})
-	entries := buffer.list()
+	service := newTestServerWithConfig(t, nil, configForAdminUsageSync())
+	service.recordError(errorEvent{Message: "test"})
+	entries, err := service.usage.listErrors()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(entries) != 1 {
 		t.Fatalf("entries = %d", len(entries))
 	}
