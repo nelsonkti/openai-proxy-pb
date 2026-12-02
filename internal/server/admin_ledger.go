@@ -2,6 +2,9 @@ package server
 
 import _ "embed"
 
+//go:embed adminui/billing_helpers.js
+var billingHelpersScript string
+
 //go:embed adminui/ledger.html
 var adminLedgerSection string
 

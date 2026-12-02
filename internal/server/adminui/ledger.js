@@ -1,5 +1,3 @@
-const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:6});
-function money(amount){return amount!==0&&Math.abs(amount)<0.000001?(amount<0?'−':'')+'< $0.000001':usd.format(amount)}
 const logTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const pricingReasons={no_usage:'未返回用量',unknown_model:'无该模型费率',upstream_error:'非成功响应',unsupported_tier:'未收录该服务档位',long_context:'未收录该长上下文费率',usage_breakdown:'用量拆分不足'};
 function quoteText(record){return record.estimated_nano_usd==null?'未计价：'+(pricingReasons[record.pricing_status]||record.pricing_status):money(record.estimated_nano_usd/1e9)}
@@ -30,13 +28,6 @@ $('detailClose').onclick=()=>$('logDetail').close();
 function ledgerDetails(record){showLogDetail('计费详情',{'请求 ID':record.request_id,'完成时间（北京）':logTime.format(record.completed_at_ms),'本地 Key':'#'+record.key_id,'模型':record.model||'未提供','HTTP':record.http_status,'输入 Token':record.prompt_tokens,'其中缓存':record.cached_tokens,'输出 Token':record.completion_tokens,'总 Token':record.total_tokens,'本地估算':quoteText(record)},record.request_id,'errors')}
 const ledger={size:20,revision:0,result:null,scope:null,filters:null,retry:null};
 function ledgerFilters(){return {range:$('ledgerRange').value,key:$('ledgerKey').value,pricing:$('ledgerPricing').value,request:$('ledgerRequest').value.trim()}}
-function currentPeriodScope(key,usage){
-  const period=usage.key_periods?.[key];if(!period)throw Error('找不到该 Key 的统计周期');
-  const params=new URLSearchParams({key_id:key,snapshot:usage.ledger_snapshot,until_ms:Date.parse(period.next_reset_at)});
-  const manual=Date.parse(period.manual_reset_at),legacyWarning=period.ledger_floor==null&&manual>0;
-  params.set('from_ms',Math.max(Date.parse(period.period_start),legacyWarning?manual:0));if(period.ledger_floor!=null)params.set('after_id',period.ledger_floor);
-  return {params,legacyWarning};
-}
 async function ledgerScope(filters){
   const params=new URLSearchParams();let expected=null,legacyWarning=false;
   if(filters.key)params.set('key_id',filters.key);if(filters.request)params.set('request_id',filters.request);if(filters.pricing)params.set('pricing',filters.pricing);

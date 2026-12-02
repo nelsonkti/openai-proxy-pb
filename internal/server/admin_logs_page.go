@@ -11,4 +11,4 @@ var adminLogsPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <script>const base=location.pathname.replace(/\/logs\/?$/,''),$=id=>document.getElementById(id);$('keysLink').href=base;$('usageLink').href=base+'/usage';
 async function api(path,opt={}){const response=await fetch(base+path,{credentials:'same-origin',...opt});if(!response.ok)throw Error(response.status+' '+((await response.json().catch(()=>null))?.error?.message||'请求失败'));return response.json()}
 function showLogin(){location.reload()}$('logoutButton').onclick=async()=>{try{await api('/api/logout',{method:'POST'})}finally{location.reload()}};
-` + adminLedgerScript + errorsScript + `</script></body></html>`
+` + billingHelpersScript + adminLedgerScript + errorsScript + `</script></body></html>`
