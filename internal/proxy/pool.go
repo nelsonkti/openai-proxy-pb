@@ -201,6 +201,7 @@ func (p *Pool) forwardWithKey(ctx context.Context, method, requestPath string, h
 			return nil, entry.id, requestErr
 		}
 		if !IsQuotaExhausted(response) {
+			p.watchQuotaResponse(response, entry.id)
 			return response, entry.id, nil
 		}
 		p.Disable(entry.id, quotaReason(response))
@@ -414,11 +415,94 @@ func IsQuotaExhausted(response *http.Response) bool {
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &payload) == nil {
-		value = strings.ToLower(strings.Join([]string{payload.Error.Code, payload.Error.Type, payload.Error.Message}, " "))
+		value += " " + strings.ToLower(strings.Join([]string{payload.Error.Code, payload.Error.Type, payload.Error.Message}, " "))
 	}
-	for _, marker := range []string{"insufficient_quota", "billing_hard_limit", "quota exceeded", "quota has been exceeded", "exceeded your current quota", "monthly limit", "credits exhausted", "credit balance"} {
+	return IsQuotaErrorMessage(value)
+}
+
+func IsQuotaErrorMessage(message string) bool {
+	value := strings.ToLower(message)
+	for _, marker := range []string{"insufficient_quota", "billing_hard_limit", "quota exceeded", "quota has been exceeded", "exceeded your current quota", "monthly limit", "credits exhausted", "credit balance", "no credits remaining", "you have no credits", "out of credits", "billing limit"} {
 		if strings.Contains(value, marker) {
 			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) watchQuotaResponse(response *http.Response, id int) {
+	if response == nil || response.Body == nil || response.StatusCode >= http.StatusBadRequest {
+		return
+	}
+	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		return
+	}
+	response.Body = &quotaWatchingBody{
+		ReadCloser: response.Body,
+		onQuota: func() {
+			p.Disable(id, "quota exhausted in stream")
+		},
+	}
+}
+
+type quotaWatchingBody struct {
+	io.ReadCloser
+	onQuota  func()
+	detected bool
+	lastData []byte
+}
+
+func (body *quotaWatchingBody) Read(buffer []byte) (int, error) {
+	count, err := body.ReadCloser.Read(buffer)
+	if count > 0 && !body.detected {
+		body.lastData = append(body.lastData, buffer[:count]...)
+		if len(body.lastData) > 64*1024 {
+			body.lastData = body.lastData[len(body.lastData)-64*1024:]
+		}
+		if isQuotaStreamEvent(body.lastData) {
+			body.detected = true
+			body.onQuota()
+		}
+	}
+	return count, err
+}
+
+func isQuotaStreamEvent(data []byte) bool {
+	for _, event := range bytes.Split(data, []byte("\n\n")) {
+		for _, line := range bytes.Split(event, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+			if len(line) == 0 || bytes.Equal(line, []byte("[DONE]")) {
+				continue
+			}
+			var payload struct {
+				Type  string `json:"type"`
+				Error *struct {
+					Code    string `json:"code"`
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+				Response struct {
+					Status string `json:"status"`
+					Error  *struct {
+						Code    string `json:"code"`
+						Type    string `json:"type"`
+						Message string `json:"message"`
+					} `json:"error"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(line, &payload) != nil {
+				continue
+			}
+			if payload.Error != nil && IsQuotaErrorMessage(strings.Join([]string{payload.Error.Code, payload.Error.Type, payload.Error.Message}, " ")) {
+				return true
+			}
+			if payload.Response.Error != nil && IsQuotaErrorMessage(strings.Join([]string{payload.Response.Error.Code, payload.Response.Error.Type, payload.Response.Error.Message}, " ")) {
+				return true
+			}
+			if payload.Type == "error" && IsQuotaErrorMessage(string(line)) {
+				return true
+			}
 		}
 	}
 	return false

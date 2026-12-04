@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"openai-proxy/internal/config"
@@ -71,4 +72,58 @@ func TestStickyChatResponsesAndQuotaFailover(t *testing.T) {
 	if next := send("/v1/responses", content, "", ""); len(next) != 1 || next[0] != failover[1] {
 		t.Fatalf("did not stay on the replacement key: %v", next)
 	}
+}
+
+func TestStickyStreamingQuotaDisablesKey(t *testing.T) {
+	var requestCount atomic.Int32
+	attempts := make(chan string, 4)
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		key := request.Header.Get("Authorization")
+		attempts <- key
+		writer.Header().Set("Content-Type", "text/event-stream")
+		if requestCount.Add(1) == 1 {
+			_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"failed\",\"model\":\"chat\"}}\n\n")
+			_, _ = io.WriteString(writer, "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"failed\",\"status\":\"failed\",\"error\":{\"code\":\"insufficient_quota\",\"message\":\"You have no credits remaining\"}}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"success\",\"model\":\"chat\"}}\n\n")
+		_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"success\",\"status\":\"completed\",\"output\":[]}}\n\n")
+	}))
+	defer upstream.Close()
+	cfg := configForAdminUsageSync()
+	cfg.KeyStrategy = "sticky"
+	cfg.Upstream.BaseURL = upstream.URL
+	cfg.Keys = append(cfg.Keys, config.KeyConfig{ID: 2, UpstreamKey: "second"})
+	service := newTestServerWithConfig(t, upstream, cfg)
+
+	send := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"chat","stream":true,"messages":[{"role":"user","content":"hello"}]}`))
+		request.Header.Set("Authorization", "Bearer client")
+		request.Header.Set("X-Proxy-Session-ID", "conversation")
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		return response
+	}
+
+	first := send()
+	firstKey := <-attempts
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "no credits remaining") {
+		t.Fatalf("quota stream response: status=%d body=%q", first.Code, first.Body.String())
+	}
+
+	second := send()
+	secondKey := <-attempts
+	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), "[DONE]") {
+		t.Fatalf("replacement stream response: status=%d body=%q", second.Code, second.Body.String())
+	}
+	if firstKey == secondKey {
+		t.Fatalf("sticky route reused exhausted key %q", firstKey)
+	}
+	statuses := service.routes["client"].pool.Statuses()
+	for _, status := range statuses {
+		if !status.Enabled {
+			return
+		}
+	}
+	t.Fatalf("exhausted key remains enabled: %+v", statuses)
 }

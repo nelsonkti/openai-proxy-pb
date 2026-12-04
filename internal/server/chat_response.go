@@ -22,15 +22,19 @@ type responsesItem struct {
 }
 
 type responsesResult struct {
-	ID         string                     `json:"id"`
-	Created    int64                      `json:"created_at"`
-	Model      string                     `json:"model"`
-	Tier       string                     `json:"service_tier"`
-	Status     string                     `json:"status"`
-	Incomplete struct{ Reason string }    `json:"incomplete_details"`
-	Error      *struct{ Message string }  `json:"error"`
-	Output     []responsesItem            `json:"output"`
-	Usage      map[string]json.RawMessage `json:"usage"`
+	ID         string                  `json:"id"`
+	Created    int64                   `json:"created_at"`
+	Model      string                  `json:"model"`
+	Tier       string                  `json:"service_tier"`
+	Status     string                  `json:"status"`
+	Incomplete struct{ Reason string } `json:"incomplete_details"`
+	Error      *struct {
+		Code    string `json:"code"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Output []responsesItem            `json:"output"`
+	Usage  map[string]json.RawMessage `json:"usage"`
 }
 
 func (result responsesResult) chatUsage() any {
@@ -72,8 +76,8 @@ func (result responsesResult) finishReason(tools bool) (string, error) {
 			return "content_filter", nil
 		}
 	}
-	if result.Error != nil && result.Error.Message != "" {
-		return "", fmt.Errorf("upstream generation failed: %s", result.Error.Message)
+	if result.Error != nil && (result.Error.Code != "" || result.Error.Type != "" || result.Error.Message != "") {
+		return "", fmt.Errorf("upstream generation failed: %s", strings.TrimSpace(strings.Join([]string{result.Error.Code, result.Error.Type, result.Error.Message}, ": ")))
 	}
 	return "", fmt.Errorf("unexpected upstream response status: %s", result.Status)
 }

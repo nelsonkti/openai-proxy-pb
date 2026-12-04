@@ -310,6 +310,9 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		}
 		if err != nil {
 			capture.billing.Failed = true
+			if proxy.IsQuotaErrorMessage(err.Error()) {
+				route.pool.Disable(upstreamKeyID, err.Error())
+			}
 			if request.Context().Err() != nil {
 				return
 			}

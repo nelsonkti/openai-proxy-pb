@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+
+	"openai-proxy/internal/proxy"
 )
 
 func chatEvent(writer http.ResponseWriter, value any) error {
@@ -46,6 +49,11 @@ func (stream *chatStream) event(data []byte) (bool, error) {
 		OutputIndex int `json:"output_index"`
 		Delta       string
 		Message     string
+		Error       struct {
+			Code    string
+			Type    string
+			Message string
+		}
 	}
 	if err := json.Unmarshal(data, &event); err != nil || event.Type == "" {
 		return false, fmt.Errorf("invalid upstream Responses event")
@@ -79,6 +87,12 @@ func (stream *chatStream) event(data []byte) (bool, error) {
 		}
 		return false, stream.chunk(jsonObject{"tool_calls": []jsonObject{{"index": index, "function": jsonObject{"arguments": event.Delta}}}}, nil)
 	case "response.completed", "response.incomplete", "response.failed":
+		if event.Response.Error != nil {
+			message := strings.TrimSpace(strings.Join([]string{event.Response.Error.Code, event.Response.Error.Type, event.Response.Error.Message}, ": "))
+			if message != "" && proxy.IsQuotaErrorMessage(message) {
+				return false, fmt.Errorf("upstream generation failed: %s", message)
+			}
+		}
 		reason, err := event.Response.finishReason(len(stream.tools) > 0)
 		if err != nil {
 			return false, err
@@ -96,7 +110,17 @@ func (stream *chatStream) event(data []byte) (bool, error) {
 		_, err = io.WriteString(stream.writer, "data: [DONE]\n\n")
 		return true, err
 	case "error":
-		return false, fmt.Errorf("upstream stream error: %s", event.Message)
+		message := event.Message
+		if message == "" {
+			message = event.Error.Message
+		}
+		if message == "" {
+			message = event.Error.Type
+		}
+		if message == "" {
+			message = event.Error.Code
+		}
+		return false, fmt.Errorf("upstream stream error: %s", message)
 	}
 	return false, nil
 }
